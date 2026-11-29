@@ -1,5 +1,8 @@
 # Ledger — Desktop Accounting & Invoicing
 
+[![CI](https://github.com/yashsio/ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/yashsio/ledger/actions/workflows/ci.yml)
+[![Release](https://github.com/yashsio/ledger/actions/workflows/release.yml/badge.svg)](https://github.com/yashsio/ledger/actions/workflows/release.yml)
+
 A professional desktop accounting application built in Rust with the [iced](https://iced.rs) GUI framework. SQLite storage, exact decimal money math, and PDF invoice export.
 
 ## Features
@@ -11,7 +14,7 @@ A professional desktop accounting application built in Rust with the [iced](http
 - **Expenses** — Track spending by category with vendors and date ranges
 - **Reports** — Profit & Loss, expenses by category, outstanding invoices, and client statements with CSV export
 - **Payment Recording** — Record partial/full payments with automatic invoice status updates
-- **PDF Export** — Professional A4 invoices with tables and formatted totals
+- **PDF Export** — Branded A4 invoices with a status badge, bill-to block, wrapped line items, totals, payments, multi-page pagination, and page numbers
 - **Exact Decimals** — `rust_decimal` for precise monetary calculations
 - **Themes** — Light and dark (gruvbox-inspired) palettes, toggleable from the sidebar
 - **Settings** — Company info, default currency, and tax defaults
@@ -79,8 +82,8 @@ The app is fully mouse-driven: use the sidebar to navigate, buttons and inline r
 
 Uses SQLite via `rusqlite` with the `bundled` feature. Stored at:
 
-- **Linux/macOS:** `~/.local/share/ledger/ledger.db`
-- **Windows:** `%APPDATA%\ledger\data\ledger.db`
+- **Linux/macOS:** `~/.local/share/ledger/ledger.db` on Linux, `~/Library/Application Support/com.ledger.Ledger/ledger.db` on macOS
+- **Windows:** `%APPDATA%\ledger\Ledger\data\ledger.db`
 
 ### Schema
 
@@ -173,16 +176,16 @@ CREATE TABLE settings (
 
 ## PDF Invoices
 
-Generated invoices include:
+Generated invoices are print-ready A4 documents with:
 
-- **Header** — Company name, address, phone/email
-- **Title** — "INVOICE"
-- **Client info** — "BILL TO" section
-- **Dates** — Invoice date and optional due date
-- **Line items table** — Description, quantity, rate, total
-- **Totals** — Subtotal, discount, tax, grand total
-- **Notes** — Optional payment terms
-- **Footer** — "Thank you for your business!"
+- **Branded header** — Company name, address, and phone/email, with a clear `INVOICE` title and invoice number
+- **Status badge** — Draft, Sent, Partially Paid, Paid, Overdue, or Void
+- **Bill-to block** — Client name and address
+- **Invoice details** — Invoice date, due date (or "On receipt"), and balance due
+- **Line items table** — Description, quantity, rate, and amount, with automatic text wrapping and alternating row shading
+- **Totals** — Subtotal, discount, tax, grand total, amount paid, and balance due
+- **Notes & terms** — Payment instructions and terms from the invoice notes
+- **Pagination** — Long invoices continue onto numbered pages with a repeated table header and footer
 
 PDFs are saved to the data directory under `invoices/` as `{INVOICE_NUMBER}.pdf`.
 
@@ -201,12 +204,12 @@ PDFs are saved to the data directory under `invoices/` as `{INVOICE_NUMBER}.pdf`
 ## Development
 
 ```bash
-cargo test       # Run tests
-cargo clippy     # Lint
-cargo fmt        # Format
-cargo check      # Check without building
-cargo build --release  # Optimized build
-cargo run        # Launch the app
+cargo fmt --all -- --check     # Verify formatting
+cargo clippy --all-targets -- -D warnings  # Lint
+cargo test --all-targets       # Run tests
+cargo check                    # Check without building
+cargo build --release          # Optimized build
+cargo run                      # Launch the app
 ```
 
 ## Prerequisites
@@ -232,24 +235,83 @@ cargo check --target x86_64-pc-windows-gnu   # Windows cross-check (mingw on PAT
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # Also need: build-essential pkg-config (Linux) or xcode-select --install (macOS)
-# On Linux you additionally need X11/Wayland client libraries and fontconfig.
+# On Linux you additionally need the X11/Wayland client libraries and fontconfig:
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \\
+  pkg-config \\
+  libxkbcommon-dev libxkbcommon-x11-dev \\
+  libwayland-dev libx11-dev \\
+  libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \\
+  libxcursor-dev libxi-dev libxrandr-dev \\
+  libfontconfig1-dev libfreetype6-dev \\
+  libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev
 ```
+
+If `cargo run` then fails with an `XKBNotFound` / `EGL` panic, you are
+missing the system libraries above (or running outside a GPU-capable
+session). On a headless/remote box, either run under `nix develop` (which
+supplies them via `LD_LIBRARY_PATH`) or force the software renderer with
+`WGPU_BACKEND=vulkan` (or build/use the tiny-skia-only configuration).
 
 ## Cross-platform
 
 Ledger is written to be portable. The app code has no `cfg(target_os)` branches
 or hard-coded paths — storage lives in the platform data directory via the
-`directories` crate, PDFs use embedded fonts, and the SQLite engine is bundled.
-Iced renders via WGpu (Vulkan on Linux, Metal on macOS, DX12 on Windows) with
-automatic tiny-skia CPU fallback.
+`directories` crate, PDFs use the standard PDF font set, and the SQLite engine
+is bundled. Iced renders via WGpu (Vulkan on Linux, Metal on macOS, DX12 on
+Windows) with automatic tiny-skia CPU fallback.
 
-Fully verified here: **Linux (NixOS)** and a **Windows cross-check**
-(x86_64-pc-windows-gnu, including the bundled sqlite C via MinGW) run as part of
-`nix flake check`. macOS compiles the entire Rust layer cross-target; the
-bundled sqlite C step requires the Apple toolchain/SDK, so building on macOS is
-the intended path for that platform.
+CI builds the release binary on Linux x86_64, Windows x86_64, macOS arm64, and
+macOS x86_64. The Linux and Windows builds are verified on every push; macOS
+cross-builds are verified on Apple's arm64 runners.
+
+## CI and Releases
+
+Every push to `main` and every pull request runs the [CI workflow](.github/workflows/ci.yml):
+formatting, Clippy with warnings denied, tests, and release builds for all four
+supported targets.
+
+Releases are tag-driven. The tag must match the version in `Cargo.toml`:
+
+```bash
+# Bump [package].version in Cargo.toml first, then:
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The [release workflow](.github/workflows/release.yml) validates the tag, builds
+and packages:
+
+| Platform | Artifact |
+|----------|----------|
+| Linux x86_64 | `ledger-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Windows x86_64 | `ledger-<version>-x86_64-pc-windows-msvc.zip` |
+| macOS arm64 | `Ledger-<version>-arm64.dmg` and `.zip` |
+| macOS x86_64 | `Ledger-<version>-x86_64.dmg` and `.zip` |
+
+All artifacts are published to a GitHub Release with a combined
+`SHA256SUMS.txt`. You can also run the workflow manually from the Actions tab
+with an existing tag. macOS and Windows builds are unsigned; on macOS you may
+need to right-click the app and choose **Open** the first time.
 
 ## Packaging
+
+### Linux — release tarball
+
+```bash
+./packaging/linux/package.sh
+# -> dist/ledger-<version>-<target>.tar.gz
+# -> dist/ledger-<version>-<target>.tar.gz.sha256
+```
+
+The tarball contains the binary, README, LICENSE, desktop entry, SVG/PNG icons,
+and an `install.sh` that installs into `~/.local` (or `$PREFIX`):
+
+```bash
+tar xzf ledger-<version>-x86_64-unknown-linux-gnu.tar.gz
+cd ledger-<version>-x86_64-unknown-linux-gnu
+./install.sh
+```
 
 ### Linux — Nix package, launcher, and icons
 
@@ -267,26 +329,33 @@ to your user's `~/.local/share/` equivalents.
 
 ### Windows — portable ZIP
 
-On Windows (with Rust + MinGW, or from the Nix dev shell):
+On Windows (with Rust + MSVC or MinGW):
 
 ```bash
 pwsh -File packaging/windows/package.ps1
-# -> dist/ledger-windows.zip  (ledger.exe + README.txt)
+# -> dist/ledger-<version>-<target>.zip  (ledger.exe + README.txt + LICENSE + icon)
+# -> dist/ledger-<version>-<target>.zip.sha256
 ```
 
-### macOS — .app bundle
+### macOS — .app bundle, DMG, and ZIP
 
 On a Mac with Xcode CLT installed:
 
 ```bash
-./packaging/macos/make_app.sh          # native arch .app
-./packaging/macos/make_app.sh --dmg    # also produce a DMG
-# -> dist/Ledger.app
+./packaging/macos/make_app.sh                       # native arch .app
+./packaging/macos/make_app.sh --dmg --zip           # also produce DMG + ZIP
+./packaging/macos/make_app.sh --target x86_64-apple-darwin --dmg
+# -> dist/Ledger.app, dist/Ledger-<version>-<arch>.dmg/.zip
 ```
 
 ### Assets
 
 - `packaging/ledger.svg` — gruvbox app icon (source)
+- `packaging/ledger-1024.png` — 1024×1024 source for macOS icon generation
+- `packaging/ledger-256.png` — Linux hicolor icon
+- `packaging/ledger.ico` — Windows shortcut icon
 - `packaging/ledger.desktop` — Linux launcher entry
+- `packaging/linux/package.sh` — Linux tarball packager
+- `packaging/linux/install.sh` — per-user Linux installer
 - `packaging/windows/package.ps1` — Windows zip packager
-- `packaging/macos/make_app.sh` — macOS .app bundler
+- `packaging/macos/make_app.sh` — macOS .app/DMG/ZIP bundler

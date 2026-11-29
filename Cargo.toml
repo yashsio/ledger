@@ -3,6 +3,12 @@ name = "ledger"
 version = "0.2.0"
 edition = "2021"
 description = "A polished desktop accounting and invoicing application built with iced"
+license = "GPL-3.0-only"
+repository = "https://github.com/yashsio/ledger"
+homepage = "https://github.com/yashsio/ledger"
+readme = "README.md"
+keywords = ["accounting", "invoicing", "finance", "iced", "sqlite"]
+categories = ["finance", "gui"]
 
 [lib]
 name = "ledger"
@@ -33,3 +39,4 @@ directories = "6"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+strip = true

@@ -58,7 +58,6 @@
           version = "0.2.0";
           src = src;
           cargoLock.lockFile = ./Cargo.lock;
-          cargoHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
           nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper pkgs.librsvg ];
           buildInputs = guiLibs;
           postInstall = ''
@@ -88,7 +87,6 @@
           version = "0.2.0";
           src = src;
           cargoLock.lockFile = ./Cargo.lock;
-          cargoHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
           doCheck = false;
           buildPhase = ''
             cargo check --target x86_64-pc-windows-gnu
@@ -121,6 +119,7 @@
 
           shellHook = ''
             export LD_LIBRARY_PATH="${libPath}"
+            export WGPU_BACKEND="vulkan"
             echo "Ledger GUI dev shell"
             echo "  rustc: $(rustc --version)"
             echo "  cargo: $(cargo --version)"

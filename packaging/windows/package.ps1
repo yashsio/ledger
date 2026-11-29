@@ -1,47 +1,89 @@
 # Builds a portable ZIP distribution of Ledger for Windows.
 #
 # Usage (from repo root):
-#   pwsh -File packaging/windows/package.ps1            # native host target
-#   pwsh -File packaging/windows/package.ps1 -Target x86_64-pc-windows-gnu
+#   pwsh -File packaging/windows/package.ps1
+#   pwsh -File packaging/windows/package.ps1 -Target x86_64-pc-windows-msvc -Version 0.2.0
+#   pwsh -File packaging/windows/package.ps1 -SkipBuild
 #
-# Output: dist/ledger-windows-<triple>.zip
+# Output:
+#   dist/ledger-<version>-<target>.zip
+#   dist/ledger-<version>-<target>.zip.sha256
 param(
-    [string]$Target = ""
+    [string]$Target = "",
+    [string]$Version = "",
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
 
-if ($Target -eq "") {
-    $Target = & rustc --print host-triple 2>$null
-    if (-not $Target) { $Target = "x86_64-pc-windows-gnu" }
+$Root = (& git rev-parse --show-toplevel 2>$null)
+if (-not $Root) {
+    $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+}
+Set-Location $Root
+
+if (-not $Version) {
+    $match = Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' |
+        Select-Object -First 1
+    if (-not $match) { throw "could not read version from Cargo.toml" }
+    $Version = $match.Matches[0].Groups[1].Value
+}
+
+if (-not $Target) {
+    $Target = (& rustc -vV 2>$null | Select-String '^host: ' | ForEach-Object {
+        $_.Line.Substring(6).Trim()
+    })
+    if (-not $Target) { $Target = "x86_64-pc-windows-msvc" }
 }
 $Target = $Target.Trim()
 
-Write-Host "Building ledger for target: $Target"
-& cargo build --release --target $Target
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+if (-not $SkipBuild) {
+    Write-Host "Building ledger $Version for $Target"
+    & cargo build --release --locked --target $Target
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+}
 
-$stage = Join-Path $PWD "dist\ledger-windows"
+$exe = Join-Path $Root "target\$Target\release\ledger.exe"
+if (-not (Test-Path $exe)) { throw "build output not found: $exe" }
+
+$stageName = "ledger-$Version-$Target"
+$stage = Join-Path $Root "dist\$stageName"
+$zip = Join-Path $Root "dist\$stageName.zip"
+
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+if (Test-Path $zip) { Remove-Item -Force $zip }
+if (Test-Path "$zip.sha256") { Remove-Item -Force "$zip.sha256" }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-Copy-Item "target\$Target\release\ledger.exe" $stage
+Copy-Item $exe (Join-Path $stage "ledger.exe")
+Copy-Item "README.md" (Join-Path $stage "README.md")
+Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
+if (Test-Path "packaging\ledger.ico") {
+    Copy-Item "packaging\ledger.ico" (Join-Path $stage "ledger.ico")
+}
 
 @"
 Ledger for Windows
 ==================
 
-Run  ledger.exe  to start the application.
+Version: $Version
+Target:  $Target
 
-Data (SQLite database, exports) is stored under:
-    %APPDATA%\com\ledger\Ledger
+Run  ledger.exe  to start the application. The build is portable: no
+installer or administrator rights are required.
 
-The build you are running is: $Target
-Built on: $(Get-Date -Format o)
-"@ | Set-Content -Encoding ASCII "$stage\README.txt"
+Data (SQLite database and PDF exports) is stored under:
 
-$zip = "dist\ledger-windows.zip"
-if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path "$stage\*" -DestinationPath $zip
+    %APPDATA%\ledger\Ledger\data
+
+To use a custom icon for a shortcut, point it at ledger.ico.
+"@ | Set-Content -Encoding ASCII (Join-Path $stage "README.txt")
+
+Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+
+$hash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+"$hash  $stageName.zip" | Set-Content -Encoding ASCII "$zip.sha256"
 
 Write-Host "Packaged: $zip"
+Write-Host "Checksum: $zip.sha256"

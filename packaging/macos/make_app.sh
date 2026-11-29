@@ -1,57 +1,132 @@
 #!/usr/bin/env bash
-# Builds a macOS .app bundle (and optional DMG) for Ledger.
+# Builds a macOS .app bundle (and optional DMG / ZIP) for Ledger.
 # Must run on macOS with the Xcode Command Line Tools installed.
 #
 # Usage:
-#   ./packaging/macos/make_app.sh            # native arch
-#   ./packaging/macos/make_app.sh --dmg      # also build a DMG
+#   ./packaging/macos/make_app.sh
+#   ./packaging/macos/make_app.sh --dmg
+#   ./packaging/macos/make_app.sh --target x86_64-apple-darwin --dmg --zip
+#   ./packaging/macos/make_app.sh --version 0.2.0 --dmg --zip
+#
+# Output:
+#   dist/Ledger.app
+#   dist/Ledger-<version>-<arch>.dmg      (with --dmg)
+#   dist/Ledger-<version>-<arch>.zip      (with --zip)
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel 2>/dev/null || dirname "$0")/../.."
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$ROOT" ]; then
+  ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+fi
+cd "$ROOT"
 
-ARCH="$(uname -m)"
-case "$ARCH" in
-  arm64) TARGET="aarch64-apple-darwin" ;;
-  x86_64) TARGET="x86_64-apple-darwin" ;;
-  *) echo "unsupported architecture: $ARCH" >&2; exit 1 ;;
+VERSION="${VERSION:-$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')}"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+  arm64) TARGET="${TARGET:-aarch64-apple-darwin}" ;;
+  x86_64) TARGET="${TARGET:-x86_64-apple-darwin}" ;;
+  *) echo "unsupported architecture: $HOST_ARCH" >&2; exit 1 ;;
+esac
+MAKE_DMG=0
+MAKE_ZIP=0
+
+usage() {
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target)
+      TARGET="$2"
+      shift 2
+      ;;
+    --version)
+      VERSION="$2"
+      shift 2
+      ;;
+    --dmg)
+      MAKE_DMG=1
+      shift
+      ;;
+    --zip)
+      MAKE_ZIP=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$TARGET" in
+  aarch64-apple-darwin) ARCH="arm64" ;;
+  x86_64-apple-darwin) ARCH="x86_64" ;;
+  *) echo "unsupported target: $TARGET" >&2; exit 1 ;;
 esac
 
-rustup target add "$TARGET" >/dev/null 2>&1 || true
+BUNDLE_VERSION="${VERSION%%-*}"
 
-echo "Building ledger for $TARGET"
-cargo build --release --target "$TARGET"
+if command -v rustup >/dev/null 2>&1; then
+  rustup target add "$TARGET" >/dev/null 2>&1 || true
+fi
+
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+echo "Building ledger $VERSION for $TARGET"
+cargo build --release --locked --target "$TARGET"
 
 APP="dist/Ledger.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-cp "target/$TARGET/release/ledger" "$APP/Contents/MacOS/ledger"
+install -m 755 "target/$TARGET/release/ledger" "$APP/Contents/MacOS/ledger"
+install -m 644 LICENSE "$APP/Contents/Resources/LICENSE"
 
-ICON_SRC="packaging/ledger.svg"
+ICON_SRC="packaging/ledger-1024.png"
+if [ ! -f "$ICON_SRC" ]; then
+  if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w 1024 -h 1024 packaging/ledger.svg -o /tmp/ledger-1024.png
+    ICON_SRC="/tmp/ledger-1024.png"
+  elif command -v magick >/dev/null 2>&1; then
+    magick -background none packaging/ledger.svg -resize 1024x1024 /tmp/ledger-1024.png
+    ICON_SRC="/tmp/ledger-1024.png"
+  else
+    echo "error: packaging/ledger-1024.png is missing and no SVG rasterizer is available" >&2
+    exit 1
+  fi
+fi
+
 ICONSET="dist/ledger.iconset"
 ICNS="dist/ledger.icns"
 rm -rf "$ICONSET" "$ICNS"
 mkdir -p "$ICONSET"
-if command -v rsvg-convert >/dev/null 2>&1; then
-  RVG="rsvg-convert"
+
+if command -v sips >/dev/null 2>&1; then
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$ICON_SRC" \
+      --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z "$double" "$double" "$ICON_SRC" \
+      --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+  done
 elif command -v magick >/dev/null 2>&1; then
-  RVG="magick"
+  for size in 16 32 128 256 512; do
+    double=$((size * 2))
+    magick "$ICON_SRC" -resize "${size}x${size}" "$ICONSET/icon_${size}x${size}.png"
+    magick "$ICON_SRC" -resize "${double}x${double}" "$ICONSET/icon_${size}x${size}@2x.png"
+  done
 else
-  echo "rsvg-convert or ImageMagick required to build the icon" >&2
+  echo "error: sips or ImageMagick is required to build the icon" >&2
   exit 1
 fi
-for size in 16 32 128 256 512; do
-  s2=$((size * 2))
-  if [ "$RVG" = "rsvg-convert" ]; then
-    rsvg-convert -w "$size" -h "$size" "$ICON_SRC" -o "$ICONSET/icon_${size}x${size}.png"
-    rsvg-convert -w "$s2" -h "$s2" "$ICON_SRC" -o "$ICONSET/icon_${size}x${size}@2x.png"
-  else
-    magick "$ICON_SRC" -resize "${size}x${size}" "$ICONSET/icon_${size}x${size}.png"
-    magick "$ICON_SRC" -resize "${s2}x${s2}" "$ICONSET/icon_${size}x${size}@2x.png"
-  fi
-done
+
 iconutil -c icns -o "$ICNS" "$ICONSET"
-cp "$ICNS" "$APP/Contents/Resources/ledger.icns"
+install -m 644 "$ICNS" "$APP/Contents/Resources/ledger.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -62,11 +137,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Ledger</string>
   <key>CFBundleExecutable</key><string>ledger</string>
   <key>CFBundleIdentifier</key><string>com.ledger.Ledger</string>
-  <key>CFBundleVersion</key><string>0.2.0</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>CFBundleVersion</key><string>$BUNDLE_VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>ledger.icns</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.finance</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
@@ -75,7 +153,24 @@ PLIST
 
 echo "Built: $(pwd)/$APP"
 
-if [ "${1:-}" = "--dmg" ]; then
-  hdiutil create -volname Ledger -srcfolder "$APP" -ov -format UDZO dist/Ledger.dmg
-  echo "Built: $(pwd)/dist/Ledger.dmg"
+if [ "$MAKE_DMG" -eq 1 ]; then
+  DMG="dist/Ledger-$VERSION-$ARCH.dmg"
+  rm -f "$DMG" "$DMG.sha256"
+  hdiutil create -volname Ledger -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
+  (
+    cd dist
+    shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256"
+  )
+  echo "Built: $(pwd)/$DMG"
+fi
+
+if [ "$MAKE_ZIP" -eq 1 ]; then
+  ZIP="dist/Ledger-$VERSION-$ARCH.zip"
+  rm -f "$ZIP" "$ZIP.sha256"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  (
+    cd dist
+    shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256"
+  )
+  echo "Built: $(pwd)/$ZIP"
 fi
