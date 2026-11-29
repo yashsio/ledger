@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ledger
+GenericName=Accounting & Invoicing
+Comment=Desktop accounting and invoicing application
+Exec=__OUT__/bin/ledger
+Icon=ledger
+Terminal=false
+Categories=Office;Finance;
+Keywords=accounting;invoicing;ledger;finance;
+StartupNotify=true
