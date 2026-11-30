@@ -69,7 +69,7 @@ if [ ! -f "$BIN" ]; then
   exit 1
 fi
 
-STAGE_NAME="ledger-$VERSION-$TARGET"
+STAGE_NAME="ledger-$VERSION-linux-${TARGET%%-*}"
 STAGE="dist/$STAGE_NAME"
 ARCHIVE="dist/$STAGE_NAME.tar.gz"
 

@@ -47,7 +47,8 @@ if (-not $SkipBuild) {
 $exe = Join-Path $Root "target\$Target\release\ledger.exe"
 if (-not (Test-Path $exe)) { throw "build output not found: $exe" }
 
-$stageName = "ledger-$Version-$Target"
+$arch = ($Target -split '-')[0]
+$stageName = "ledger-$Version-windows-$arch"
 $stage = Join-Path $Root "dist\$stageName"
 $zip = Join-Path $Root "dist\$stageName.zip"
 

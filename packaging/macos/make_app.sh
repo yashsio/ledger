@@ -154,7 +154,7 @@ PLIST
 echo "Built: $(pwd)/$APP"
 
 if [ "$MAKE_DMG" -eq 1 ]; then
-  DMG="dist/Ledger-$VERSION-$ARCH.dmg"
+  DMG="dist/ledger-$VERSION-macos-$ARCH.dmg"
   rm -f "$DMG" "$DMG.sha256"
   hdiutil create -volname Ledger -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
   (
@@ -165,7 +165,7 @@ if [ "$MAKE_DMG" -eq 1 ]; then
 fi
 
 if [ "$MAKE_ZIP" -eq 1 ]; then
-  ZIP="dist/Ledger-$VERSION-$ARCH.zip"
+  ZIP="dist/ledger-$VERSION-macos-$ARCH.zip"
   rm -f "$ZIP" "$ZIP.sha256"
   ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
   (

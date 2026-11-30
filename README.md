@@ -284,10 +284,10 @@ and packages:
 
 | Platform | Artifact |
 |----------|----------|
-| Linux x86_64 | `ledger-<version>-x86_64-unknown-linux-gnu.tar.gz` |
-| Windows x86_64 | `ledger-<version>-x86_64-pc-windows-msvc.zip` |
-| macOS arm64 | `Ledger-<version>-arm64.dmg` and `.zip` |
-| macOS x86_64 | `Ledger-<version>-x86_64.dmg` and `.zip` |
+| Linux x86_64 | `ledger-<version>-linux-x86_64.tar.gz` |
+| Windows x86_64 | `ledger-<version>-windows-x86_64.zip` |
+| macOS arm64 | `ledger-<version>-macos-arm64.dmg` and `.zip` |
+| macOS x86_64 | `ledger-<version>-macos-x86_64.dmg` and `.zip` |
 
 All artifacts are published to a GitHub Release with a combined
 `SHA256SUMS.txt`. You can also run the workflow manually from the Actions tab
