@@ -28,15 +28,15 @@ iced = { version = "0.14", default-features = false, features = [
     "smol",
     "crisp",
 ] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 rust_decimal = "1.36"
 rust_decimal_macros = "1.36"
-printpdf = { version = "0.8", features = ["png", "jpeg"] }
+printpdf = { version = "0.13", features = ["png", "jpeg"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 directories = "6"
-rfd = "0.15"
-qrcode = { version = "0.14", default-features = false }
+rfd = "0.18"
+qrcode = { version = "0.15", default-features = false }
 
 [profile.release]
 opt-level = 3
