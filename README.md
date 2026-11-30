@@ -263,7 +263,7 @@ Windows) with automatic tiny-skia CPU fallback.
 
 CI builds the release binary on Linux x86_64, Windows x86_64, macOS arm64, and
 macOS x86_64. The Linux and Windows builds are verified on every push; macOS
-cross-builds are verified on Apple's arm64 runners.
+builds run natively on GitHub's macOS 15 arm64 and Intel runners.
 
 ## CI and Releases
 
