@@ -2,6 +2,7 @@ use std::path::Path;
 
 use printpdf::*;
 use rust_decimal::Decimal;
+use std::sync::OnceLock;
 
 use super::exporter::{PdfExporter, PdfResult};
 use crate::models::{DiscountType, Invoice, InvoiceLine, InvoiceStatus, Settings};
@@ -16,9 +17,23 @@ impl PdfExporter for PrintPdfExporter {
         settings: &Settings,
         output_path: &Path,
     ) -> PdfResult<()> {
-        let pages = layout_pages(invoice, settings);
         let mut doc = PdfDocument::new(&invoice.invoice_number);
+        let fonts = fonts();
+        doc.resources
+            .fonts
+            .map
+            .insert(font_id(FontFace::Regular), fonts.regular.clone());
+        doc.resources
+            .fonts
+            .map
+            .insert(font_id(FontFace::Bold), fonts.bold.clone());
+        doc.resources
+            .fonts
+            .map
+            .insert(font_id(FontFace::Italic), fonts.italic.clone());
+        let logo = load_logo(&mut doc, settings);
         doc.metadata.info.document_title = format!("Invoice {}", invoice.invoice_number);
+        let pages = layout_pages(invoice, settings, logo);
         doc.metadata.info.author = settings.company_name.clone();
         doc.metadata.info.subject = format!(
             "Invoice {} for {}",
@@ -64,6 +79,8 @@ const INK: RgbTuple = (0.12, 0.15, 0.20);
 const MUTED: RgbTuple = (0.42, 0.46, 0.52);
 const ACCENT: RgbTuple = (0.12, 0.31, 0.47);
 const RULE: RgbTuple = (0.84, 0.87, 0.90);
+const FRAME: RgbTuple = (0.68, 0.72, 0.77);
+const FRAME_LIGHT: RgbTuple = (0.88, 0.90, 0.92);
 const SOFT: RgbTuple = (0.96, 0.97, 0.98);
 const WHITE: RgbTuple = (1.0, 1.0, 1.0);
 const GREEN: RgbTuple = (0.13, 0.55, 0.35);
@@ -91,6 +108,14 @@ fn rule_color() -> Color {
     color(RULE)
 }
 
+fn frame_color() -> Color {
+    color(FRAME)
+}
+
+fn frame_light() -> Color {
+    color(FRAME_LIGHT)
+}
+
 fn soft() -> Color {
     color(SOFT)
 }
@@ -116,37 +141,126 @@ fn slate() -> Color {
 }
 
 // ---------------------------------------------------------------------------
+// Embedded fonts (DejaVu Sans family; full Unicode coverage for Latin scripts)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FontFace {
+    Regular,
+    Bold,
+    Italic,
+}
+
+struct Fonts {
+    regular: ParsedFont,
+    bold: ParsedFont,
+    italic: ParsedFont,
+}
+
+struct FontStore(Fonts);
+
+// `ParsedFont` contains reference-counted font tables that are not `Sync` by
+// default, but the embedded fonts are immutable after loading and only ever
+// read, so sharing them across the single rendering thread is sound.
+unsafe impl Sync for FontStore {}
+unsafe impl Send for FontStore {}
+
+static FONTS: OnceLock<FontStore> = OnceLock::new();
+
+fn fonts() -> &'static Fonts {
+    &FONTS.get_or_init(|| FontStore(load_fonts())).0
+}
+
+fn load_fonts() -> Fonts {
+    let mut warnings = Vec::new();
+    let regular = ParsedFont::from_bytes(
+        include_bytes!("../../assets/fonts/DejaVuSans.ttf"),
+        0,
+        &mut warnings,
+    )
+    .expect("embedded regular font is valid");
+    let bold = ParsedFont::from_bytes(
+        include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf"),
+        0,
+        &mut warnings,
+    )
+    .expect("embedded bold font is valid");
+    let italic = ParsedFont::from_bytes(
+        include_bytes!("../../assets/fonts/DejaVuSans-Oblique.ttf"),
+        0,
+        &mut warnings,
+    )
+    .expect("embedded italic font is valid");
+    Fonts {
+        regular,
+        bold,
+        italic,
+    }
+}
+
+fn font_id(face: FontFace) -> FontId {
+    FontId(match face {
+        FontFace::Regular => "ledger-regular".to_string(),
+        FontFace::Bold => "ledger-bold".to_string(),
+        FontFace::Italic => "ledger-italic".to_string(),
+    })
+}
+
+fn parsed_font(face: FontFace) -> &'static ParsedFont {
+    let fonts = fonts();
+    match face {
+        FontFace::Regular => &fonts.regular,
+        FontFace::Bold => &fonts.bold,
+        FontFace::Italic => &fonts.italic,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Low-level drawing helpers
 // ---------------------------------------------------------------------------
+
+fn rect_polygon(x1: f32, x2: f32, y1: f32, y2: f32, mode: PaintMode) -> Polygon {
+    Polygon {
+        rings: vec![PolygonRing {
+            points: vec![
+                LinePoint {
+                    p: Point::new(Mm(x1), Mm(y1)),
+                    bezier: false,
+                },
+                LinePoint {
+                    p: Point::new(Mm(x2), Mm(y1)),
+                    bezier: false,
+                },
+                LinePoint {
+                    p: Point::new(Mm(x2), Mm(y2)),
+                    bezier: false,
+                },
+                LinePoint {
+                    p: Point::new(Mm(x1), Mm(y2)),
+                    bezier: false,
+                },
+            ],
+        }],
+        mode,
+        winding_order: WindingOrder::NonZero,
+    }
+}
 
 fn filled_rect(x1: f32, x2: f32, y1: f32, y2: f32, fill: Color) -> Vec<Op> {
     vec![
         Op::SetFillColor { col: fill },
         Op::DrawPolygon {
-            polygon: Polygon {
-                rings: vec![PolygonRing {
-                    points: vec![
-                        LinePoint {
-                            p: Point::new(Mm(x1), Mm(y1)),
-                            bezier: false,
-                        },
-                        LinePoint {
-                            p: Point::new(Mm(x2), Mm(y1)),
-                            bezier: false,
-                        },
-                        LinePoint {
-                            p: Point::new(Mm(x2), Mm(y2)),
-                            bezier: false,
-                        },
-                        LinePoint {
-                            p: Point::new(Mm(x1), Mm(y2)),
-                            bezier: false,
-                        },
-                    ],
-                }],
-                mode: PaintMode::Fill,
-                winding_order: WindingOrder::NonZero,
-            },
+            polygon: rect_polygon(x1, x2, y1, y2, PaintMode::Fill),
+        },
+    ]
+}
+
+fn stroked_rect(x1: f32, x2: f32, y1: f32, y2: f32, stroke: Color, thickness: f32) -> Vec<Op> {
+    vec![
+        Op::SetOutlineColor { col: stroke },
+        Op::SetOutlineThickness { pt: Pt(thickness) },
+        Op::DrawPolygon {
+            polygon: rect_polygon(x1, x2, y1, y2, PaintMode::Stroke),
         },
     ]
 }
@@ -173,20 +287,21 @@ fn draw_line(x1: f32, x2: f32, y: f32, stroke: Color, thickness: f32) -> Vec<Op>
     ]
 }
 
-fn draw_text(text: &str, size: f32, x: f32, y: f32, font: BuiltinFont, fill: Color) -> Vec<Op> {
+fn draw_text(text: &str, size: f32, x: f32, y: f32, font: FontFace, fill: Color) -> Vec<Op> {
+    let id = font_id(font);
     vec![
         Op::StartTextSection,
         Op::SetFillColor { col: fill },
-        Op::SetFontSizeBuiltinFont {
+        Op::SetFontSize {
             size: Pt(size),
-            font,
+            font: id.clone(),
         },
         Op::SetTextCursor {
             pos: Point::new(Mm(x), Mm(y)),
         },
-        Op::WriteTextBuiltinFont {
+        Op::WriteText {
             items: vec![TextItem::Text(text.to_string())],
-            font,
+            font: id,
         },
         Op::EndTextSection,
     ]
@@ -197,7 +312,7 @@ fn draw_text_right(
     size: f32,
     right: f32,
     y: f32,
-    font: BuiltinFont,
+    font: FontFace,
     fill: Color,
 ) -> Vec<Op> {
     let width = text_width(text, size, font);
@@ -208,52 +323,23 @@ fn draw_text_right(
 // Text metrics
 // ---------------------------------------------------------------------------
 
-// Adobe AFM advance widths (per 1000 em) for ASCII 32..=126. These let the
-// exporter right-align money columns and wrap long descriptions without
-// pulling in a font parsing dependency.
-const HELVETICA_WIDTHS: [u16; 95] = [
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
-    556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
-    611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
-    667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
-    222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
-];
-
-const HELVETICA_BOLD_WIDTHS: [u16; 95] = [
-    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
-    556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667,
-    611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
-    667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556,
-    278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
-];
-
-fn text_width(text: &str, size: f32, font: BuiltinFont) -> f32 {
-    let bold = matches!(
-        font,
-        BuiltinFont::HelveticaBold | BuiltinFont::HelveticaBoldOblique
-    );
-    let widths = if bold {
-        &HELVETICA_BOLD_WIDTHS
-    } else {
-        &HELVETICA_WIDTHS
-    };
-
-    let units: u32 = text
+fn text_width(text: &str, size: f32, font: FontFace) -> f32 {
+    let parsed = parsed_font(font);
+    let upem = parsed.font_metrics.units_per_em as f32;
+    let units: f32 = text
         .chars()
         .map(|c| {
-            let code = c as u32;
-            if (32..=126).contains(&code) {
-                widths[(code - 32) as usize] as u32
-            } else {
-                556
-            }
+            parsed
+                .lookup_glyph_index(c as u32)
+                .and_then(|gid| parsed.get_glyph_size(gid).map(|(w, _)| w.max(0) as f32))
+                .unwrap_or(upem * 0.5)
         })
         .sum();
 
-    units as f32 / 1000.0 * size * MM_PER_PT
+    units / upem * size * MM_PER_PT
 }
 
-fn wrap_text(text: &str, max_width: f32, size: f32, font: BuiltinFont) -> Vec<String> {
+fn wrap_text(text: &str, max_width: f32, size: f32, font: FontFace) -> Vec<String> {
     let mut lines = Vec::new();
 
     for paragraph in text.split('\n') {
@@ -347,7 +433,7 @@ fn status_badge(invoice: &Invoice) -> (&'static str, Color) {
 fn draw_status_pill(invoice: &Invoice, right: f32, baseline: f32) -> Vec<Op> {
     let (label, background) = status_badge(invoice);
     let size = 7.2;
-    let width = text_width(label, size, BuiltinFont::HelveticaBold) + 6.0;
+    let width = text_width(label, size, FontFace::Bold) + 6.0;
 
     let mut ops = Vec::new();
     ops.extend(filled_rect(
@@ -362,7 +448,7 @@ fn draw_status_pill(invoice: &Invoice, right: f32, baseline: f32) -> Vec<Op> {
         size,
         right - width + 3.0,
         baseline + 0.2,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         white(),
     ));
     ops
@@ -379,7 +465,7 @@ fn draw_table_header(top: f32) -> Vec<Op> {
         7.0,
         LEFT + 3.0,
         baseline,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         white(),
     ));
     ops.extend(draw_text_right(
@@ -387,7 +473,7 @@ fn draw_table_header(top: f32) -> Vec<Op> {
         7.0,
         124.0,
         baseline,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         white(),
     ));
     ops.extend(draw_text_right(
@@ -395,7 +481,7 @@ fn draw_table_header(top: f32) -> Vec<Op> {
         7.0,
         158.0,
         baseline,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         white(),
     ));
     ops.extend(draw_text_right(
@@ -403,16 +489,26 @@ fn draw_table_header(top: f32) -> Vec<Op> {
         7.0,
         189.0,
         baseline,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         white(),
     ));
     ops
 }
 
-fn draw_meta_box(invoice: &Invoice, top: f32, bottom: f32) -> Vec<Op> {
+fn meta_box_height(invoice: &Invoice) -> f32 {
+    let rows = if invoice.reference.trim().is_empty() {
+        3
+    } else {
+        4
+    };
+    rows as f32 * 7.0 + 6.0
+}
+
+fn draw_meta_box(invoice: &Invoice, top: f32) -> Vec<Op> {
     let x1 = 120.0;
     let label_x = x1 + 5.0;
     let value_right = RIGHT - 5.0;
+    let bottom = top - meta_box_height(invoice);
 
     let mut ops = Vec::new();
     ops.extend(filled_rect(x1, RIGHT, bottom, top, soft()));
@@ -423,36 +519,32 @@ fn draw_meta_box(invoice: &Invoice, top: f32, bottom: f32) -> Vec<Op> {
         .map(|date| date.format("%b %d, %Y").to_string())
         .unwrap_or_else(|| "On receipt".to_string());
 
-    let rows = [
+    let mut rows = vec![
         (
             "INVOICE DATE",
             invoice.invoice_date.format("%b %d, %Y").to_string(),
             false,
         ),
         ("DUE DATE", due, false),
-        (
-            "BALANCE DUE",
-            format_currency(invoice.balance_due(), &invoice.currency),
-            true,
-        ),
     ];
+    if !invoice.reference.trim().is_empty() {
+        rows.push(("REFERENCE", invoice.reference.trim().to_string(), false));
+    }
+    rows.push((
+        "BALANCE DUE",
+        format_currency(invoice.balance_due(), &invoice.currency),
+        true,
+    ));
 
     let mut y = top - 7.0;
     for (label, value, emphasis) in rows {
-        ops.extend(draw_text(
-            label,
-            6.6,
-            label_x,
-            y,
-            BuiltinFont::HelveticaBold,
-            muted(),
-        ));
+        ops.extend(draw_text(label, 6.6, label_x, y, FontFace::Bold, muted()));
         ops.extend(draw_text_right(
             &value,
             if emphasis { 9.5 } else { 8.5 },
             value_right,
             y,
-            BuiltinFont::HelveticaBold,
+            FontFace::Bold,
             if emphasis { accent() } else { ink() },
         ));
         y -= 7.0;
@@ -487,7 +579,7 @@ fn draw_row(
             9.0,
             LEFT + 3.0,
             baseline,
-            BuiltinFont::Helvetica,
+            FontFace::Regular,
             ink(),
         ));
 
@@ -497,7 +589,7 @@ fn draw_row(
                 9.0,
                 124.0,
                 baseline,
-                BuiltinFont::Helvetica,
+                FontFace::Regular,
                 ink(),
             ));
             ops.extend(draw_text_right(
@@ -505,7 +597,7 @@ fn draw_row(
                 9.0,
                 158.0,
                 baseline,
-                BuiltinFont::Helvetica,
+                FontFace::Regular,
                 ink(),
             ));
             ops.extend(draw_text_right(
@@ -513,7 +605,7 @@ fn draw_row(
                 9.0,
                 189.0,
                 baseline,
-                BuiltinFont::HelveticaBold,
+                FontFace::Bold,
                 ink(),
             ));
         }
@@ -541,9 +633,9 @@ fn draw_total_line(
         126.0,
         *y,
         if emphasis {
-            BuiltinFont::HelveticaBold
+            FontFace::Bold
         } else {
-            BuiltinFont::Helvetica
+            FontFace::Regular
         },
         if emphasis { ink() } else { muted() },
     ));
@@ -552,7 +644,7 @@ fn draw_total_line(
         size,
         189.0,
         *y,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         value_color,
     ));
     *y -= 6.2;
@@ -614,13 +706,16 @@ fn draw_totals(invoice: &Invoice, top: f32) -> Vec<Op> {
     ops.extend(draw_line(120.0, RIGHT, y, rule_color(), 0.5));
     y -= 5.0;
 
+    let balance = invoice.balance_due();
+    let has_payment = invoice.amount_paid > Decimal::ZERO;
+
     ops.extend(filled_rect(120.0, RIGHT, y - 2.0, y + 7.0, accent()));
     ops.extend(draw_text(
-        "TOTAL",
+        if has_payment { "TOTAL" } else { "TOTAL DUE" },
         9.5,
         125.0,
         y + 1.2,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         white(),
     ));
     ops.extend(draw_text_right(
@@ -628,12 +723,15 @@ fn draw_totals(invoice: &Invoice, top: f32) -> Vec<Op> {
         10.5,
         187.0,
         y + 1.2,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         white(),
     ));
     y -= 11.0;
 
-    if invoice.amount_paid > Decimal::ZERO {
+    // When nothing has been paid, "Total" already is the amount due. Showing a
+    // second identical balance line looks unpolished, so only break the
+    // balance out once a payment has been recorded.
+    if has_payment {
         draw_total_line(
             &mut ops,
             &mut y,
@@ -645,32 +743,178 @@ fn draw_totals(invoice: &Invoice, top: f32) -> Vec<Op> {
             false,
             green(),
         );
-    }
 
-    let balance = invoice.balance_due();
-    draw_total_line(
-        &mut ops,
-        &mut y,
-        "Balance due",
-        &format_currency(balance, &invoice.currency),
-        true,
-        if balance > Decimal::ZERO {
-            accent()
-        } else {
-            green()
-        },
-    );
+        draw_total_line(
+            &mut ops,
+            &mut y,
+            "Balance due",
+            &format_currency(balance, &invoice.currency),
+            true,
+            if balance > Decimal::ZERO {
+                accent()
+            } else {
+                green()
+            },
+        );
+    }
 
     ops
 }
 
-fn draw_notes(layout: &mut Layout, invoice: &Invoice, settings: &Settings, top: f32) {
-    let notes = invoice.notes.trim();
-    if notes.is_empty() {
-        return;
+fn mm_to_pt(mm: f32) -> f32 {
+    mm * 72.0 / 25.4
+}
+
+fn totals_height(invoice: &Invoice) -> f32 {
+    let mut lines = 1.0; // Subtotal
+    if invoice.discount_amount > Decimal::ZERO {
+        lines += 1.0;
+    }
+    if invoice.tax_amount > Decimal::ZERO {
+        lines += 1.0;
+    }
+    let mut height = lines * 6.2 + 1.0 + 5.0 + 11.0;
+    if invoice.amount_paid > Decimal::ZERO {
+        height += 2.0 * 6.2;
+    }
+    height
+}
+
+fn payment_details_height(settings: &Settings) -> f32 {
+    if !settings.has_payment_details() {
+        return 0.0;
+    }
+    let bank_rows = [
+        &settings.bank_name,
+        &settings.bank_account_name,
+        &settings.bank_account_number,
+        &settings.bank_iban,
+        &settings.bank_swift,
+    ]
+    .iter()
+    .filter(|v| !v.trim().is_empty())
+    .count();
+    let bank_height = bank_rows as f32 * 4.2;
+    let body_height = if !settings.payment_link.trim().is_empty() {
+        bank_height.max(26.0)
+    } else {
+        bank_height
+    };
+    5.2 + body_height + 6.0
+}
+
+fn draw_payment_details(
+    layout: &mut Layout,
+    invoice: &Invoice,
+    settings: &Settings,
+    mut top: f32,
+) -> f32 {
+    if !settings.has_payment_details() {
+        return top;
     }
 
-    let lines = wrap_text(notes, 88.0, 8.5, BuiltinFont::Helvetica);
+    let bank_rows: Vec<(&str, &str)> = [
+        ("BANK", settings.bank_name.trim()),
+        ("ACCOUNT NAME", settings.bank_account_name.trim()),
+        ("ACCOUNT NUMBER", settings.bank_account_number.trim()),
+        ("IBAN", settings.bank_iban.trim()),
+        ("SWIFT / BIC", settings.bank_swift.trim()),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .collect();
+
+    let has_qr = !settings.payment_link.trim().is_empty();
+    let bank_height = bank_rows.len() as f32 * 4.2;
+    let qr_size = 24.0;
+    let body_height = if has_qr {
+        bank_height + 4.0 + qr_size + 4.0
+    } else {
+        bank_height
+    };
+    let required = 5.2 + body_height + 6.0;
+
+    if top - required < CONTENT_BOTTOM {
+        layout.begin(PageKind::Summary, invoice, settings);
+        top = layout.y;
+    }
+
+    let mut y = top;
+    layout.current.extend(draw_text(
+        "PAYMENT DETAILS",
+        7.0,
+        LEFT,
+        y,
+        FontFace::Bold,
+        muted(),
+    ));
+    y -= 5.2;
+
+    let bank_start_y = y;
+    for (label, value) in &bank_rows {
+        layout
+            .current
+            .extend(draw_text(label, 6.2, LEFT, y, FontFace::Bold, muted()));
+        layout.current.extend(draw_text(
+            value,
+            8.2,
+            LEFT + 28.0,
+            y,
+            FontFace::Regular,
+            ink(),
+        ));
+        y -= 4.2;
+    }
+
+    if has_qr {
+        let qr_size = 24.0;
+        let qr_x = LEFT;
+        let qr_top = bank_start_y - bank_height - 2.0;
+        layout.current.extend(filled_rect(
+            qr_x,
+            qr_x + qr_size,
+            qr_top - qr_size,
+            qr_top,
+            white(),
+        ));
+
+        if let Ok(code) = qrcode::QrCode::new(settings.payment_link.trim().as_bytes()) {
+            let width = code.width();
+            let scale = qr_size / width as f32;
+            for (index, color) in code.to_colors().iter().enumerate() {
+                if *color == qrcode::Color::Dark {
+                    let x = index % width;
+                    let row = index / width;
+                    let mx = qr_x + x as f32 * scale;
+                    let my = qr_top - (row as f32 + 1.0) * scale;
+                    layout
+                        .current
+                        .extend(filled_rect(mx, mx + scale, my, my + scale, ink()));
+                }
+            }
+        }
+
+        layout.current.extend(draw_text(
+            "Scan to pay",
+            6.2,
+            qr_x + 4.0,
+            qr_top - qr_size - 3.2,
+            FontFace::Italic,
+            muted(),
+        ));
+    }
+
+    bank_start_y - body_height - 4.0
+}
+
+fn draw_notes(layout: &mut Layout, invoice: &Invoice, settings: &Settings, top: f32) -> f32 {
+    let notes = invoice.notes.trim();
+    if notes.is_empty() {
+        let y = draw_payment_details(layout, invoice, settings, top);
+        return y;
+    }
+
+    let lines = wrap_text(notes, 88.0, 8.5, FontFace::Regular);
     let mut y = top;
 
     layout.current.extend(draw_text(
@@ -678,7 +922,7 @@ fn draw_notes(layout: &mut Layout, invoice: &Invoice, settings: &Settings, top: 
         7.0,
         LEFT,
         y,
-        BuiltinFont::HelveticaBold,
+        FontFace::Bold,
         muted(),
     ));
     y -= 5.2;
@@ -688,16 +932,98 @@ fn draw_notes(layout: &mut Layout, invoice: &Invoice, settings: &Settings, top: 
             layout.begin(PageKind::Summary, invoice, settings);
             y = layout.y;
         }
-        layout.current.extend(draw_text(
-            &line,
-            8.5,
-            LEFT,
-            y,
-            BuiltinFont::Helvetica,
-            ink(),
-        ));
+        layout
+            .current
+            .extend(draw_text(&line, 8.5, LEFT, y, FontFace::Regular, ink()));
         y -= 4.2;
     }
+
+    draw_payment_details(layout, invoice, settings, y - 2.0)
+}
+
+fn load_logo(doc: &mut PdfDocument, settings: &Settings) -> Option<Logo> {
+    let path = settings.company_logo_path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut warnings = Vec::new();
+    let raw = RawImage::decode_from_bytes(&bytes, &mut warnings).ok()?;
+    let xobject = doc.add_image(&raw);
+
+    let max_w = 26.0;
+    let max_h = 14.0;
+    let aspect = raw.width as f32 / raw.height.max(1) as f32;
+    let (target_w, target_h) = if aspect >= max_w / max_h {
+        (max_w, max_w / aspect)
+    } else {
+        (max_h * aspect, max_h)
+    };
+
+    Some(Logo {
+        xobject,
+        width_px: raw.width,
+        height_px: raw.height,
+        target_w_mm: target_w,
+        target_h_mm: target_h,
+    })
+}
+
+fn draw_watermark(invoice: &Invoice) -> Vec<Op> {
+    let label = match invoice.status {
+        InvoiceStatus::Void => "VOID",
+        InvoiceStatus::Draft => "DRAFT",
+        _ => return Vec::new(),
+    };
+
+    let mut ops = vec![Op::SaveGraphicsState];
+    ops.push(Op::SetTextMatrix {
+        matrix: TextMatrix::TranslateRotate(Pt(mm_to_pt(58.0)), Pt(mm_to_pt(150.0)), 35.0),
+    });
+    ops.extend(draw_text(
+        label,
+        86.0,
+        0.0,
+        0.0,
+        FontFace::Bold,
+        color((0.90, 0.91, 0.94)),
+    ));
+    ops.push(Op::RestoreGraphicsState);
+    ops
+}
+
+fn draw_page_frame() -> Vec<Op> {
+    // A restrained double rule keeps every page visually contained and gives
+    // the document a finished, letterhead-like edge without competing with the
+    // content. The short accent segment at the top-left subtly ties the frame
+    // to the invoice's brand colour.
+    const OUTER: f32 = 8.0;
+    const INNER: f32 = 9.4;
+
+    let mut ops = stroked_rect(
+        OUTER,
+        PAGE_WIDTH - OUTER,
+        OUTER,
+        PAGE_HEIGHT - OUTER,
+        frame_color(),
+        0.6,
+    );
+    ops.extend(stroked_rect(
+        INNER,
+        PAGE_WIDTH - INNER,
+        INNER,
+        PAGE_HEIGHT - INNER,
+        frame_light(),
+        0.25,
+    ));
+    ops.extend(draw_line(
+        OUTER,
+        OUTER + 42.0,
+        PAGE_HEIGHT - OUTER,
+        accent(),
+        1.4,
+    ));
+    ops
 }
 
 fn draw_footer(page: usize, total: usize, settings: &Settings) -> Vec<Op> {
@@ -716,7 +1042,7 @@ fn draw_footer(page: usize, total: usize, settings: &Settings) -> Vec<Op> {
         7.0,
         LEFT,
         18.6,
-        BuiltinFont::Helvetica,
+        FontFace::Regular,
         muted(),
     ));
     ops.extend(draw_text_right(
@@ -724,7 +1050,7 @@ fn draw_footer(page: usize, total: usize, settings: &Settings) -> Vec<Op> {
         7.0,
         RIGHT,
         18.6,
-        BuiltinFont::Helvetica,
+        FontFace::Regular,
         muted(),
     ));
     ops.extend(draw_text(
@@ -732,11 +1058,19 @@ fn draw_footer(page: usize, total: usize, settings: &Settings) -> Vec<Op> {
         8.0,
         LEFT,
         12.4,
-        BuiltinFont::HelveticaOblique,
+        FontFace::Italic,
         muted(),
     ));
 
     ops
+}
+
+struct Logo {
+    xobject: XObjectId,
+    width_px: usize,
+    height_px: usize,
+    target_w_mm: f32,
+    target_h_mm: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -754,14 +1088,16 @@ struct Layout {
     pages: Vec<Vec<Op>>,
     current: Vec<Op>,
     y: f32,
+    logo: Option<Logo>,
 }
 
 impl Layout {
-    fn new() -> Self {
+    fn new(logo: Option<Logo>) -> Self {
         Self {
             pages: Vec::new(),
             current: Vec::new(),
             y: 0.0,
+            logo,
         }
     }
 
@@ -776,12 +1112,12 @@ impl Layout {
                 self.y = rows_start;
             }
             PageKind::Continuation => {
-                self.draw_continuation_header(invoice, settings);
+                self.draw_continuation_header(invoice, settings, true);
                 self.current.extend(draw_table_header(267.0));
                 self.y = 259.0;
             }
             PageKind::Summary => {
-                self.draw_continuation_header(invoice, settings);
+                self.draw_continuation_header(invoice, settings, false);
                 self.y = 258.0;
             }
         }
@@ -796,39 +1132,44 @@ impl Layout {
     fn draw_first_page_header(&mut self, invoice: &Invoice, settings: &Settings) -> f32 {
         let mut y = 277.0;
 
-        let name_lines = wrap_text(
-            company_name(settings),
-            96.0,
-            16.5,
-            BuiltinFont::HelveticaBold,
-        );
+        let has_logo = self.logo.is_some();
+        let name_x = if has_logo { LEFT + 28.0 } else { LEFT };
+        let name_width = if has_logo { 68.0 } else { 96.0 };
+        let text_width = name_width;
+
+        if let Some(logo) = self.logo.as_ref() {
+            let h = logo.target_h_mm;
+            let w = logo.target_w_mm;
+            let bottom = 285.0 - h;
+            self.current.push(Op::UseXobject {
+                id: logo.xobject.clone(),
+                transform: XObjectTransform {
+                    translate_x: Some(Pt(mm_to_pt(LEFT))),
+                    translate_y: Some(Pt(mm_to_pt(bottom))),
+                    scale_x: Some(w * 72.0 / 25.4 / logo.width_px as f32),
+                    scale_y: Some(h * 72.0 / 25.4 / logo.height_px as f32),
+                    dpi: Some(72.0),
+                    rotate: None,
+                },
+            });
+        }
+
+        let name_lines = wrap_text(company_name(settings), text_width, 16.5, FontFace::Bold);
         for line in name_lines.iter().take(2) {
-            self.current.extend(draw_text(
-                line,
-                16.5,
-                LEFT,
-                y,
-                BuiltinFont::HelveticaBold,
-                ink(),
-            ));
+            self.current
+                .extend(draw_text(line, 16.5, name_x, y, FontFace::Bold, ink()));
             y -= 7.2;
         }
         y -= 0.6;
 
         let address = settings.company_address.trim();
         if !address.is_empty() {
-            for line in wrap_text(address, 96.0, 8.5, BuiltinFont::Helvetica)
+            for line in wrap_text(address, text_width, 8.5, FontFace::Regular)
                 .iter()
                 .take(3)
             {
-                self.current.extend(draw_text(
-                    line,
-                    8.5,
-                    LEFT,
-                    y,
-                    BuiltinFont::Helvetica,
-                    muted(),
-                ));
+                self.current
+                    .extend(draw_text(line, 8.5, name_x, y, FontFace::Regular, muted()));
                 y -= 4.2;
             }
         }
@@ -838,9 +1179,21 @@ impl Layout {
             self.current.extend(draw_text(
                 &contact,
                 8.5,
-                LEFT,
+                name_x,
                 y,
-                BuiltinFont::Helvetica,
+                FontFace::Regular,
+                muted(),
+            ));
+            y -= 4.2;
+        }
+
+        if !settings.company_tax_id.trim().is_empty() {
+            self.current.extend(draw_text(
+                &format!("Tax / VAT ID: {}", settings.company_tax_id.trim()),
+                8.0,
+                name_x,
+                y,
+                FontFace::Regular,
                 muted(),
             ));
             y -= 4.2;
@@ -853,7 +1206,7 @@ impl Layout {
             28.0,
             RIGHT,
             277.0,
-            BuiltinFont::HelveticaBold,
+            FontFace::Bold,
             accent(),
         ));
         self.current.extend(draw_text_right(
@@ -861,7 +1214,7 @@ impl Layout {
             9.5,
             RIGHT,
             267.0,
-            BuiltinFont::HelveticaBold,
+            FontFace::Bold,
             ink(),
         ));
         self.current.extend(draw_status_pill(invoice, RIGHT, 258.0));
@@ -873,7 +1226,7 @@ impl Layout {
             7.0,
             LEFT,
             divider - 9.0,
-            BuiltinFont::HelveticaBold,
+            FontFace::Bold,
             muted(),
         ));
 
@@ -887,46 +1240,56 @@ impl Layout {
             11.0,
             LEFT,
             divider - 16.0,
-            BuiltinFont::HelveticaBold,
+            FontFace::Bold,
             ink(),
         ));
 
         let mut bill_y = divider - 22.0;
-        for line in wrap_text(
-            invoice.client_address.trim(),
-            88.0,
-            8.5,
-            BuiltinFont::Helvetica,
-        )
-        .iter()
-        .take(3)
+        for line in wrap_text(invoice.client_address.trim(), 88.0, 8.5, FontFace::Regular)
+            .iter()
+            .take(3)
         {
             self.current.extend(draw_text(
                 line,
                 8.5,
                 LEFT,
                 bill_y,
-                BuiltinFont::Helvetica,
+                FontFace::Regular,
                 muted(),
             ));
             bill_y -= 4.2;
         }
 
-        self.current
-            .extend(draw_meta_box(invoice, divider - 4.0, divider - 31.0));
+        if !invoice.client_tax_id.trim().is_empty() {
+            self.current.extend(draw_text(
+                &format!("Tax / VAT ID: {}", invoice.client_tax_id.trim()),
+                8.0,
+                LEFT,
+                bill_y,
+                FontFace::Regular,
+                muted(),
+            ));
+        }
 
-        let table_top = (divider - 35.0).clamp(198.0, 218.0);
+        self.current.extend(draw_meta_box(invoice, divider - 4.0));
+
+        let table_top = (divider - 4.0 - meta_box_height(invoice) - 4.0).clamp(194.0, 214.0);
         self.current.extend(draw_table_header(table_top));
         table_top - 8.0
     }
 
-    fn draw_continuation_header(&mut self, invoice: &Invoice, settings: &Settings) {
+    fn draw_continuation_header(
+        &mut self,
+        invoice: &Invoice,
+        settings: &Settings,
+        continued: bool,
+    ) {
         self.current.extend(draw_text(
             company_name(settings),
             9.0,
             LEFT,
             281.0,
-            BuiltinFont::HelveticaBold,
+            FontFace::Bold,
             ink(),
         ));
         self.current.extend(draw_text_right(
@@ -934,16 +1297,26 @@ impl Layout {
             8.0,
             RIGHT,
             281.0,
-            BuiltinFont::Helvetica,
+            FontFace::Regular,
             muted(),
         ));
+        if continued {
+            self.current.extend(draw_text_right(
+                "CONTINUED",
+                7.0,
+                RIGHT,
+                271.0,
+                FontFace::Bold,
+                muted(),
+            ));
+        }
         self.current
             .extend(draw_line(LEFT, RIGHT, 276.0, rule_color(), 0.5));
     }
 }
 
-fn layout_pages(invoice: &Invoice, settings: &Settings) -> Vec<Vec<Op>> {
-    let mut layout = Layout::new();
+fn layout_pages(invoice: &Invoice, settings: &Settings, logo: Option<Logo>) -> Vec<Vec<Op>> {
+    let mut layout = Layout::new(logo);
     layout.begin(PageKind::First, invoice, settings);
 
     for (index, line) in invoice.lines.iter().enumerate() {
@@ -952,7 +1325,7 @@ fn layout_pages(invoice: &Invoice, settings: &Settings) -> Vec<Vec<Op>> {
         } else {
             line.description.trim().to_string()
         };
-        let description_lines = wrap_text(&description, 78.0, 9.0, BuiltinFont::Helvetica);
+        let description_lines = wrap_text(&description, 78.0, 9.0, FontFace::Regular);
 
         let mut start = 0;
         let mut first_chunk = true;
@@ -982,18 +1355,23 @@ fn layout_pages(invoice: &Invoice, settings: &Settings) -> Vec<Vec<Op>> {
         }
     }
 
-    if layout.y - 62.0 < CONTENT_BOTTOM {
+    let payment_height = payment_details_height(settings);
+    if layout.y - 6.0 - totals_height(invoice) - 6.0 - payment_height < CONTENT_BOTTOM {
         layout.begin(PageKind::Summary, invoice, settings);
     }
 
     let summary_top = layout.y - 6.0;
     layout.current.extend(draw_totals(invoice, summary_top));
-    draw_notes(&mut layout, invoice, settings, summary_top);
+    let _ = draw_notes(&mut layout, invoice, settings, summary_top);
     layout.finish();
 
     let total_pages = layout.pages.len();
     for (index, page) in layout.pages.iter_mut().enumerate() {
-        page.extend(draw_footer(index + 1, total_pages, settings));
+        let mut ops = draw_page_frame();
+        ops.extend(draw_watermark(invoice));
+        ops.append(page);
+        ops.extend(draw_footer(index + 1, total_pages, settings));
+        *page = ops;
     }
 
     layout.pages
@@ -1030,11 +1408,11 @@ mod tests {
 
     #[test]
     fn text_width_is_monotonic() {
-        let regular = text_width("A", 10.0, BuiltinFont::Helvetica);
-        let bold = text_width("A", 10.0, BuiltinFont::HelveticaBold);
+        let regular = text_width("A", 10.0, FontFace::Regular);
+        let bold = text_width("A", 10.0, FontFace::Bold);
         assert!(regular > 0.0);
         assert!(bold > regular);
-        assert_eq!(text_width("", 10.0, BuiltinFont::Helvetica), 0.0);
+        assert_eq!(text_width("", 10.0, FontFace::Regular), 0.0);
     }
 
     #[test]
@@ -1043,11 +1421,11 @@ mod tests {
             "A long description that should be wrapped into several lines\nSecond paragraph",
             30.0,
             9.0,
-            BuiltinFont::Helvetica,
+            FontFace::Regular,
         );
         assert!(lines.len() > 2);
         for line in &lines {
-            assert!(text_width(line, 9.0, BuiltinFont::Helvetica) <= 30.0);
+            assert!(text_width(line, 9.0, FontFace::Regular) <= 30.0);
         }
         assert!(lines.iter().any(|line| line == "Second paragraph"));
     }
@@ -1058,11 +1436,11 @@ mod tests {
             "supercalifragilisticexpialidocious",
             20.0,
             9.0,
-            BuiltinFont::Helvetica,
+            FontFace::Regular,
         );
         assert!(lines.len() > 1);
         for line in &lines {
-            assert!(text_width(line, 9.0, BuiltinFont::Helvetica) <= 20.0);
+            assert!(text_width(line, 9.0, FontFace::Regular) <= 20.0);
         }
     }
 
@@ -1089,6 +1467,23 @@ mod tests {
     }
 
     #[test]
+    fn every_page_is_framed() {
+        let pages = layout_pages(&sample_invoice(), &Settings::default(), None);
+        for page in &pages {
+            let strokes = page
+                .iter()
+                .filter(|op| {
+                    matches!(
+                        op,
+                        Op::DrawPolygon { polygon } if polygon.mode == PaintMode::Stroke
+                    )
+                })
+                .count();
+            assert!(strokes >= 2, "page is missing its border");
+        }
+    }
+
+    #[test]
     fn long_invoices_paginate() {
         let mut invoice = sample_invoice();
         invoice.lines = (0..80)
@@ -1102,7 +1497,7 @@ mod tests {
             .collect();
         invoice.compute_totals();
 
-        let pages = layout_pages(&invoice, &Settings::default());
+        let pages = layout_pages(&invoice, &Settings::default(), None);
         assert!(pages.len() > 1);
         assert!(pages.iter().all(|page| !page.is_empty()));
     }
@@ -1117,7 +1512,7 @@ mod tests {
         );
         invoice.compute_totals();
 
-        let pages = layout_pages(&invoice, &Settings::default());
+        let pages = layout_pages(&invoice, &Settings::default(), None);
         assert_eq!(pages.len(), 1);
         assert!(!pages[0].is_empty());
     }
@@ -1130,7 +1525,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let pages = layout_pages(&invoice, &Settings::default());
+        let pages = layout_pages(&invoice, &Settings::default(), None);
         assert!(pages.len() > 1);
     }
 }

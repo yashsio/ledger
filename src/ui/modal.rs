@@ -137,6 +137,14 @@ fn client_modal(app: &App) -> Element<'_, Message> {
             .into()
         ),
         field(
+            "Tax / VAT ID",
+            tf("Optional", &f.tax_id, |v| Message::ClientField(
+                ClientField::TaxId,
+                v
+            ))
+            .into()
+        ),
+        field(
             "Notes",
             tf("", &f.notes, |v| Message::ClientField(
                 ClientField::Notes,
@@ -433,6 +441,25 @@ fn invoice_modal(app: &App) -> Element<'_, Message> {
             ))
             .into()
         ),
+        row![
+            field(
+                "Reference / PO",
+                tf("Optional", &e.reference, |v| Message::InvoiceField(
+                    InvoiceField::Reference,
+                    v
+                ))
+                .into()
+            ),
+            field(
+                "Client tax / VAT ID",
+                tf("Optional", &e.client_tax_id, |v| Message::InvoiceField(
+                    InvoiceField::ClientTaxId,
+                    v
+                ))
+                .into()
+            ),
+        ]
+        .spacing(14),
         row![
             field(
                 "Invoice date",

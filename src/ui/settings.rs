@@ -32,16 +32,80 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 }),
             ]
             .spacing(14),
+            tf("Tax / VAT ID", "Optional", &s.company_tax_id, |v| {
+                Message::SettingsField(SettingsField::CompanyTaxId, v)
+            }),
             tf(
                 "Address",
                 "123 Main St, Springfield",
                 &s.company_address,
                 |v| { Message::SettingsField(SettingsField::CompanyAddress, v) }
             ),
+            field(
+                "Company logo",
+                row![
+                    Into::<iced::Element<'_, Message>>::into(ti(
+                        "Path to a PNG or JPEG file",
+                        &s.company_logo_path,
+                        |v| { Message::SettingsField(SettingsField::CompanyLogoPath, v) }
+                    )),
+                    soft_btn("Clear", Message::ClearLogo),
+                ]
+                .spacing(8)
+                .into(),
+            ),
         ]
         .spacing(14)
         .width(Fill),
     );
+
+    let payment_details = column![
+        text("Payment details".to_string())
+            .size(15)
+            .style(theme::text_primary),
+        text(
+            "Shown on every invoice, with a scannable QR code when a payment link is set."
+                .to_string()
+        )
+        .size(12)
+        .style(theme::text_muted),
+        vspace(16),
+        row![
+            tf("Bank name", "First National Bank", &s.bank_name, |v| {
+                Message::SettingsField(SettingsField::BankName, v)
+            }),
+            tf("Account name", "Acme Inc.", &s.bank_account_name, |v| {
+                Message::SettingsField(SettingsField::BankAccountName, v)
+            }),
+        ]
+        .spacing(14),
+        row![
+            tf(
+                "Account number",
+                "000123456789",
+                &s.bank_account_number,
+                |v| Message::SettingsField(SettingsField::BankAccountNumber, v)
+            ),
+            tf("IBAN", "GB00 BANK 0000 0000 0000 00", &s.bank_iban, |v| {
+                Message::SettingsField(SettingsField::BankIban, v)
+            }),
+        ]
+        .spacing(14),
+        row![
+            tf("SWIFT / BIC", "BANKGB2L", &s.bank_swift, |v| {
+                Message::SettingsField(SettingsField::BankSwift, v)
+            }),
+            tf(
+                "Payment link",
+                "https://pay.example.com/acme",
+                &s.payment_link,
+                |v| Message::SettingsField(SettingsField::PaymentLink, v)
+            ),
+        ]
+        .spacing(14),
+    ]
+    .spacing(14)
+    .width(Fill);
 
     let defaults = column![
         text("Invoice defaults".to_string())
@@ -130,6 +194,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             vspace(18),
             company,
             vspace(16),
+            card(payment_details),
+            vspace(16),
             card(defaults),
             vspace(16),
             card(preferences),
@@ -172,4 +238,16 @@ fn tf<'a>(
             .style(theme::text_input)
             .into(),
     )
+}
+
+fn ti<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: impl Fn(String) -> Message + 'a,
+) -> iced::widget::TextInput<'a, Message> {
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .padding([9, 12])
+        .width(Fill)
+        .style(theme::text_input)
 }

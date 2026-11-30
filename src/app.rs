@@ -86,6 +86,7 @@ pub enum ClientField {
     Email,
     Phone,
     Address,
+    TaxId,
     Notes,
 }
 
@@ -111,8 +112,10 @@ pub enum ExpenseField {
 #[derive(Debug, Clone, Copy)]
 pub enum InvoiceField {
     Number,
+    Reference,
     ClientName,
     ClientAddress,
+    ClientTaxId,
     InvoiceDate,
     DueDate,
     TaxName,
@@ -135,8 +138,16 @@ pub enum SettingsField {
     CompanyAddress,
     CompanyPhone,
     CompanyEmail,
+    CompanyTaxId,
+    CompanyLogoPath,
     TaxName,
     TaxRate,
+    BankName,
+    BankAccountName,
+    BankAccountNumber,
+    BankIban,
+    BankSwift,
+    PaymentLink,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -157,6 +168,7 @@ pub struct ClientForm {
     pub email: String,
     pub phone: String,
     pub address: String,
+    pub tax_id: String,
     pub notes: String,
 }
 
@@ -168,6 +180,7 @@ impl ClientForm {
             email: c.email.clone(),
             phone: c.phone.clone(),
             address: c.address.clone(),
+            tax_id: c.tax_id.clone(),
             notes: c.notes.clone(),
         }
     }
@@ -179,6 +192,7 @@ impl ClientForm {
             email: self.email.trim().to_string(),
             phone: self.phone.trim().to_string(),
             address: self.address.clone(),
+            tax_id: self.tax_id.trim().to_string(),
             notes: self.notes.clone(),
             created_at: String::new(),
         }
@@ -324,6 +338,8 @@ pub struct InvoiceEditor {
     pub client_id: Option<i64>,
     pub client_name: String,
     pub client_address: String,
+    pub client_tax_id: String,
+    pub reference: String,
     pub invoice_date: String,
     pub due_date: String,
     pub currency: String,
@@ -346,6 +362,8 @@ impl InvoiceEditor {
             client_id: None,
             client_name: String::new(),
             client_address: String::new(),
+            client_tax_id: String::new(),
+            reference: String::new(),
             invoice_date: today().to_string(),
             due_date: String::new(),
             currency: settings.default_currency.clone(),
@@ -368,6 +386,8 @@ impl InvoiceEditor {
             client_id: inv.client_id,
             client_name: inv.client_name.clone(),
             client_address: inv.client_address.clone(),
+            client_tax_id: inv.client_tax_id.clone(),
+            reference: inv.reference.clone(),
             invoice_date: inv.invoice_date.to_string(),
             due_date: inv.due_date.map(|d| d.to_string()).unwrap_or_default(),
             currency: inv.currency.clone(),
@@ -407,6 +427,8 @@ impl InvoiceEditor {
         inv.client_id = self.client_id;
         inv.client_name = self.client_name.trim().to_string();
         inv.client_address = self.client_address.clone();
+        inv.client_tax_id = self.client_tax_id.trim().to_string();
+        inv.reference = self.reference.trim().to_string();
         inv.invoice_date = parse_date(&self.invoice_date);
         inv.due_date = parse_date_opt(&self.due_date);
         inv.notes = self.notes.clone();
@@ -560,6 +582,8 @@ pub enum Message {
     SetExpenseCategory(String),
     SetPaymentMethod(String),
     SetDefaultCurrency(String),
+    PickLogo,
+    ClearLogo,
 
     // line editor
     AddLine,
@@ -965,6 +989,7 @@ impl App {
                 ClientField::Email => self.client_form.email = v,
                 ClientField::Phone => self.client_form.phone = v,
                 ClientField::Address => self.client_form.address = v,
+                ClientField::TaxId => self.client_form.tax_id = v,
                 ClientField::Notes => self.client_form.notes = v,
             },
             Message::SaveClient => {
@@ -1138,8 +1163,10 @@ impl App {
             }
             Message::InvoiceField(field, v) => match field {
                 InvoiceField::Number => self.editor.number = v,
+                InvoiceField::Reference => self.editor.reference = v,
                 InvoiceField::ClientName => self.editor.client_name = v,
                 InvoiceField::ClientAddress => self.editor.client_address = v,
+                InvoiceField::ClientTaxId => self.editor.client_tax_id = v,
                 InvoiceField::InvoiceDate => self.editor.invoice_date = v,
                 InvoiceField::DueDate => self.editor.due_date = v,
                 InvoiceField::TaxName => self.editor.tax_name = v,
@@ -1153,6 +1180,7 @@ impl App {
                     if let Some(c) = self.clients.iter().find(|c| c.id == Some(cid)) {
                         self.editor.client_name = c.name.clone();
                         self.editor.client_address = c.address.clone();
+                        self.editor.client_tax_id = c.tax_id.clone();
                     }
                 }
             }
@@ -1427,13 +1455,44 @@ impl App {
                     SettingsField::CompanyAddress => s.company_address = v,
                     SettingsField::CompanyPhone => s.company_phone = v,
                     SettingsField::CompanyEmail => s.company_email = v,
+                    SettingsField::CompanyTaxId => s.company_tax_id = v,
+                    SettingsField::CompanyLogoPath => s.company_logo_path = v,
                     SettingsField::TaxName => s.default_tax_name = v,
                     SettingsField::TaxRate => s.default_tax_rate = parse_dec(&v),
+                    SettingsField::BankName => s.bank_name = v,
+                    SettingsField::BankAccountName => s.bank_account_name = v,
+                    SettingsField::BankAccountNumber => s.bank_account_number = v,
+                    SettingsField::BankIban => s.bank_iban = v,
+                    SettingsField::BankSwift => s.bank_swift = v,
+                    SettingsField::PaymentLink => s.payment_link = v,
                 }
                 self.settings = s;
+                if let Err(e) = self.db.save_settings(&self.settings) {
+                    self.toast_err(format!("Could not save settings: {}", e));
+                }
             }
             Message::SetDefaultCurrency(v) => {
                 self.settings.default_currency = v;
+                if let Err(e) = self.db.save_settings(&self.settings) {
+                    self.toast_err(format!("Could not save settings: {}", e));
+                }
+            }
+            Message::PickLogo => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Images", &["png", "jpg", "jpeg"])
+                    .pick_file()
+                {
+                    self.settings.company_logo_path = path.display().to_string();
+                    if let Err(e) = self.db.save_settings(&self.settings) {
+                        self.toast_err(format!("Could not save settings: {}", e));
+                    }
+                }
+            }
+            Message::ClearLogo => {
+                self.settings.company_logo_path.clear();
+                if let Err(e) = self.db.save_settings(&self.settings) {
+                    self.toast_err(format!("Could not save settings: {}", e));
+                }
             }
             Message::SaveSettings => match self.db.save_settings(&self.settings) {
                 Ok(()) => self.toast_ok("Settings saved"),

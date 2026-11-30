@@ -5,6 +5,7 @@ pub struct Client {
     pub email: String,
     pub phone: String,
     pub address: String,
+    pub tax_id: String,
     pub notes: String,
     pub created_at: String,
 }
@@ -17,6 +18,7 @@ impl Client {
             email: String::new(),
             phone: String::new(),
             address: String::new(),
+            tax_id: String::new(),
             notes: String::new(),
             created_at: String::new(),
         }

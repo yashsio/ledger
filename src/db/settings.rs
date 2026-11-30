@@ -22,6 +22,8 @@ impl Database {
             company_address: map.get("company_address").cloned().unwrap_or_default(),
             company_phone: map.get("company_phone").cloned().unwrap_or_default(),
             company_email: map.get("company_email").cloned().unwrap_or_default(),
+            company_tax_id: map.get("company_tax_id").cloned().unwrap_or_default(),
+            company_logo_path: map.get("company_logo_path").cloned().unwrap_or_default(),
             default_currency: map
                 .get("default_currency")
                 .cloned()
@@ -34,6 +36,12 @@ impl Database {
                 .get("default_tax_name")
                 .cloned()
                 .unwrap_or_else(|| "Tax".to_string()),
+            bank_name: map.get("bank_name").cloned().unwrap_or_default(),
+            bank_account_name: map.get("bank_account_name").cloned().unwrap_or_default(),
+            bank_account_number: map.get("bank_account_number").cloned().unwrap_or_default(),
+            bank_iban: map.get("bank_iban").cloned().unwrap_or_default(),
+            bank_swift: map.get("bank_swift").cloned().unwrap_or_default(),
+            payment_link: map.get("payment_link").cloned().unwrap_or_default(),
         })
     }
 
@@ -44,9 +52,17 @@ impl Database {
             ("company_address", &s.company_address),
             ("company_phone", &s.company_phone),
             ("company_email", &s.company_email),
+            ("company_tax_id", &s.company_tax_id),
+            ("company_logo_path", &s.company_logo_path),
             ("default_currency", &s.default_currency),
             ("default_tax_rate", &s.default_tax_rate.to_string()),
             ("default_tax_name", &s.default_tax_name),
+            ("bank_name", &s.bank_name),
+            ("bank_account_name", &s.bank_account_name),
+            ("bank_account_number", &s.bank_account_number),
+            ("bank_iban", &s.bank_iban),
+            ("bank_swift", &s.bank_swift),
+            ("payment_link", &s.payment_link),
         ];
         for (key, value) in &pairs {
             tx.execute(

@@ -4,8 +4,8 @@ use crate::models::Client;
 impl Database {
     pub fn insert_client(&self, c: &Client) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO clients (name, email, phone, address, notes) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![c.name, c.email, c.phone, c.address, c.notes],
+            "INSERT INTO clients (name, email, phone, address, tax_id, notes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![c.name, c.email, c.phone, c.address, c.tax_id, c.notes],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -13,8 +13,8 @@ impl Database {
     pub fn update_client(&self, c: &Client) -> Result<()> {
         let id = c.id.ok_or(DbError::NotFound)?;
         let rows = self.conn.execute(
-            "UPDATE clients SET name=?1, email=?2, phone=?3, address=?4, notes=?5 WHERE id=?6",
-            rusqlite::params![c.name, c.email, c.phone, c.address, c.notes, id],
+            "UPDATE clients SET name=?1, email=?2, phone=?3, address=?4, tax_id=?5, notes=?6 WHERE id=?7",
+            rusqlite::params![c.name, c.email, c.phone, c.address, c.tax_id, c.notes, id],
         )?;
         if rows == 0 {
             return Err(DbError::NotFound);
@@ -34,7 +34,7 @@ impl Database {
 
     pub fn get_all_clients(&self) -> Result<Vec<Client>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, phone, address, notes, created_at FROM clients ORDER BY name",
+            "SELECT id, name, email, phone, address, tax_id, notes, created_at FROM clients ORDER BY name",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Client {
@@ -43,8 +43,9 @@ impl Database {
                 email: row.get(2)?,
                 phone: row.get(3)?,
                 address: row.get(4)?,
-                notes: row.get(5)?,
-                created_at: row.get(6)?,
+                tax_id: row.get(5)?,
+                notes: row.get(6)?,
+                created_at: row.get(7)?,
             })
         })?;
         let mut result = Vec::new();
@@ -56,7 +57,7 @@ impl Database {
 
     pub fn get_client(&self, id: i64) -> Result<Client> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, phone, address, notes, created_at FROM clients WHERE id = ?1",
+            "SELECT id, name, email, phone, address, tax_id, notes, created_at FROM clients WHERE id = ?1",
         )?;
         let mut rows = stmt.query_map([id], |row| {
             Ok(Client {
@@ -65,8 +66,9 @@ impl Database {
                 email: row.get(2)?,
                 phone: row.get(3)?,
                 address: row.get(4)?,
-                notes: row.get(5)?,
-                created_at: row.get(6)?,
+                tax_id: row.get(5)?,
+                notes: row.get(6)?,
+                created_at: row.get(7)?,
             })
         })?;
         rows.next().ok_or(DbError::NotFound)?.map_err(|e| e.into())
@@ -75,7 +77,7 @@ impl Database {
     pub fn search_clients(&self, query: &str) -> Result<Vec<Client>> {
         let pattern = format!("%{}%", query);
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, phone, address, notes, created_at FROM clients
+            "SELECT id, name, email, phone, address, tax_id, notes, created_at FROM clients
              WHERE name LIKE ?1 OR email LIKE ?1 OR phone LIKE ?1
              ORDER BY name",
         )?;
@@ -86,8 +88,9 @@ impl Database {
                 email: row.get(2)?,
                 phone: row.get(3)?,
                 address: row.get(4)?,
-                notes: row.get(5)?,
-                created_at: row.get(6)?,
+                tax_id: row.get(5)?,
+                notes: row.get(6)?,
+                created_at: row.get(7)?,
             })
         })?;
         let mut result = Vec::new();

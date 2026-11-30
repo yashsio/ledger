@@ -9,17 +9,19 @@ impl Database {
     pub fn insert_invoice(&self, inv: &Invoice) -> Result<i64> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO invoices (client_id, client_name, client_address, invoice_date, due_date,
-             invoice_number, notes, currency, discount_rate, discount_type, tax_rate,
+            "INSERT INTO invoices (client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
+             invoice_number, reference, notes, currency, discount_rate, discount_type, tax_rate,
              tax_name, status, amount_paid, sub_total, discount_amount, tax_amount, grand_total)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
             rusqlite::params![
                 inv.client_id,
                 inv.client_name,
                 inv.client_address,
+                inv.client_tax_id,
                 inv.invoice_date.to_string(),
                 inv.due_date.map(|d| d.to_string()).unwrap_or_default(),
                 inv.invoice_number,
+                inv.reference,
                 inv.notes,
                 inv.currency,
                 inv.discount_rate.to_string(),
@@ -57,16 +59,19 @@ impl Database {
         let invoice_id = inv.id.ok_or(DbError::NotFound)?;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "UPDATE invoices SET client_id=?1, client_name=?2, client_address=?3, invoice_date=?4,
-             due_date=?5, notes=?6, currency=?7, discount_rate=?8, discount_type=?9,
-             tax_rate=?10, tax_name=?11, status=?12, amount_paid=?13, sub_total=?14,
-             discount_amount=?15, tax_amount=?16, grand_total=?17 WHERE id=?18",
+            "UPDATE invoices SET client_id=?1, client_name=?2, client_address=?3, client_tax_id=?4,
+             invoice_date=?5, due_date=?6, reference=?7, notes=?8, currency=?9,
+             discount_rate=?10, discount_type=?11, tax_rate=?12, tax_name=?13, status=?14,
+             amount_paid=?15, sub_total=?16, discount_amount=?17, tax_amount=?18,
+             grand_total=?19 WHERE id=?20",
             rusqlite::params![
                 inv.client_id,
                 inv.client_name,
                 inv.client_address,
+                inv.client_tax_id,
                 inv.invoice_date.to_string(),
                 inv.due_date.map(|d| d.to_string()).unwrap_or_default(),
+                inv.reference,
                 inv.notes,
                 inv.currency,
                 inv.discount_rate.to_string(),
@@ -116,8 +121,8 @@ impl Database {
 
     pub fn get_all_invoices(&self) -> Result<Vec<Invoice>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, client_id, client_name, client_address, invoice_date, due_date,
-             invoice_number, notes, currency, discount_rate, discount_type,
+            "SELECT id, client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
+             invoice_number, reference, notes, currency, discount_rate, discount_type,
              tax_rate, tax_name, status, amount_paid, sub_total, discount_amount,
              tax_amount, grand_total
              FROM invoices ORDER BY invoice_date DESC, id DESC",
@@ -134,8 +139,8 @@ impl Database {
 
     pub fn get_invoices_by_status(&self, status: InvoiceStatus) -> Result<Vec<Invoice>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, client_id, client_name, client_address, invoice_date, due_date,
-             invoice_number, notes, currency, discount_rate, discount_type,
+            "SELECT id, client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
+             invoice_number, reference, notes, currency, discount_rate, discount_type,
              tax_rate, tax_name, status, amount_paid, sub_total, discount_amount,
              tax_amount, grand_total
              FROM invoices WHERE status = ?1
@@ -153,8 +158,8 @@ impl Database {
 
     pub fn get_invoice(&self, id: i64) -> Result<Invoice> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, client_id, client_name, client_address, invoice_date, due_date,
-             invoice_number, notes, currency, discount_rate, discount_type,
+            "SELECT id, client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
+             invoice_number, reference, notes, currency, discount_rate, discount_type,
              tax_rate, tax_name, status, amount_paid, sub_total, discount_amount,
              tax_amount, grand_total
              FROM invoices WHERE id = ?1",
@@ -166,33 +171,35 @@ impl Database {
     }
 
     fn row_to_invoice(&self, row: &rusqlite::Row) -> rusqlite::Result<Invoice> {
-        let date_str: String = row.get(4)?;
-        let due_str: String = row.get(5)?;
+        let date_str: String = row.get(5)?;
+        let due_str: String = row.get(6)?;
         let inv = Invoice {
             id: row.get(0)?,
             client_id: row.get(1)?,
             client_name: row.get(2)?,
             client_address: row.get(3)?,
+            client_tax_id: row.get(4)?,
             invoice_date: NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").unwrap_or_default(),
             due_date: if due_str.is_empty() {
                 None
             } else {
                 NaiveDate::parse_from_str(&due_str, "%Y-%m-%d").ok()
             },
-            invoice_number: row.get(6)?,
-            notes: row.get(7)?,
-            currency: row.get(8)?,
-            discount_rate: Decimal::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
-            discount_type: DiscountType::from_str(&row.get::<_, String>(10)?),
-            tax_rate: Decimal::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
-            tax_name: row.get(12)?,
-            status: InvoiceStatus::from_str(&row.get::<_, String>(13)?),
-            amount_paid: Decimal::from_str(&row.get::<_, String>(14)?).unwrap_or_default(),
+            invoice_number: row.get(7)?,
+            reference: row.get(8)?,
+            notes: row.get(9)?,
+            currency: row.get(10)?,
+            discount_rate: Decimal::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
+            discount_type: DiscountType::from_str(&row.get::<_, String>(12)?),
+            tax_rate: Decimal::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
+            tax_name: row.get(14)?,
+            status: InvoiceStatus::from_str(&row.get::<_, String>(15)?),
+            amount_paid: Decimal::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
             lines: Vec::new(),
-            subtotal: Decimal::from_str(&row.get::<_, String>(15)?).unwrap_or_default(),
-            discount_amount: Decimal::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
-            tax_amount: Decimal::from_str(&row.get::<_, String>(17)?).unwrap_or_default(),
-            grand_total: Decimal::from_str(&row.get::<_, String>(18)?).unwrap_or_default(),
+            subtotal: Decimal::from_str(&row.get::<_, String>(17)?).unwrap_or_default(),
+            discount_amount: Decimal::from_str(&row.get::<_, String>(18)?).unwrap_or_default(),
+            tax_amount: Decimal::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
+            grand_total: Decimal::from_str(&row.get::<_, String>(20)?).unwrap_or_default(),
         };
         Ok(inv)
     }

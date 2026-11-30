@@ -43,6 +43,7 @@ impl Database {
                 email       TEXT NOT NULL DEFAULT '',
                 phone       TEXT NOT NULL DEFAULT '',
                 address     TEXT NOT NULL DEFAULT '',
+                tax_id      TEXT NOT NULL DEFAULT '',
                 notes       TEXT NOT NULL DEFAULT '',
                 created_at  TEXT NOT NULL DEFAULT (date('now'))
             );
@@ -62,9 +63,11 @@ impl Database {
                 client_id       INTEGER REFERENCES clients(id) ON DELETE SET NULL,
                 client_name     TEXT NOT NULL DEFAULT '',
                 client_address  TEXT NOT NULL DEFAULT '',
+                client_tax_id   TEXT NOT NULL DEFAULT '',
                 invoice_date    TEXT NOT NULL,
                 due_date        TEXT NOT NULL DEFAULT '',
                 invoice_number  TEXT NOT NULL UNIQUE,
+                reference       TEXT NOT NULL DEFAULT '',
                 notes           TEXT NOT NULL DEFAULT '',
                 currency        TEXT NOT NULL DEFAULT '$',
                 discount_rate   TEXT NOT NULL DEFAULT '0',
@@ -142,6 +145,36 @@ impl Database {
             ).ok();
         }
 
+        // Migration: richer contact, tax, and reference details on existing DBs.
+        self.ensure_column("clients", "tax_id", "tax_id TEXT NOT NULL DEFAULT ''")?;
+        self.ensure_column(
+            "invoices",
+            "client_tax_id",
+            "client_tax_id TEXT NOT NULL DEFAULT ''",
+        )?;
+        self.ensure_column(
+            "invoices",
+            "reference",
+            "reference TEXT NOT NULL DEFAULT ''",
+        )?;
+
+        Ok(())
+    }
+
+    fn ensure_column(&self, table: &str, column: &str, definition: &str) -> Result<()> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut exists = false;
+        for name in names {
+            if name? == column {
+                exists = true;
+                break;
+            }
+        }
+        if !exists {
+            self.conn
+                .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {definition}"))?;
+        }
         Ok(())
     }
 }

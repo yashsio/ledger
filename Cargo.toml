@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2021"
 description = "A polished desktop accounting and invoicing application built with iced"
 license = "GPL-3.0-only"
+authors = ["Yash Sharma"]
 repository = "https://github.com/yashsio/ledger"
 homepage = "https://github.com/yashsio/ledger"
 readme = "README.md"
@@ -30,10 +31,12 @@ iced = { version = "0.14", default-features = false, features = [
 rusqlite = { version = "0.32", features = ["bundled"] }
 rust_decimal = "1.36"
 rust_decimal_macros = "1.36"
-printpdf = "0.8"
+printpdf = { version = "0.8", features = ["png", "jpeg"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 directories = "6"
+rfd = "0.15"
+qrcode = { version = "0.14", default-features = false }
 
 [profile.release]
 opt-level = 3
