@@ -9,6 +9,7 @@ use rust_decimal::Decimal;
 
 use crate::db::audit::AuditEntry;
 use crate::db::backup;
+use crate::db::recovery;
 use crate::db::reports::{ClientStatement, OutstandingInvoice, ProfitLossReport, RevenueByPeriod};
 use crate::db::Database;
 use crate::models::{
@@ -473,6 +474,9 @@ pub enum Modal {
     ConfirmRestore {
         path: PathBuf,
     },
+    RecoveryKey {
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,6 +625,14 @@ pub enum Message {
     EncryptPassphrase(String),
     EncryptConfirm(String),
     EnableEncryption,
+    ToggleRecoveryMode,
+    RecoveryInput(String),
+    RecoverySubmit,
+    CopyRecoveryKey,
+    ChangePassphrase(String),
+    ChangePassphraseConfirm(String),
+    SaveNewPassphrase,
+    RegenerateRecoveryKey,
 }
 
 // ---------------------------------------------------------------------------
@@ -686,6 +698,10 @@ pub struct App {
     pub unlock_error: Option<String>,
     pub encrypt_passphrase: String,
     pub encrypt_confirm: String,
+    pub recovery_mode: bool,
+    pub recovery_input: String,
+    pub new_passphrase: String,
+    pub new_passphrase_confirm: String,
 
     // reports range
     pub range: RangePreset,
@@ -759,6 +775,10 @@ impl App {
             unlock_error: None,
             encrypt_passphrase: String::new(),
             encrypt_confirm: String::new(),
+            recovery_mode: false,
+            recovery_input: String::new(),
+            new_passphrase: String::new(),
+            new_passphrase_confirm: String::new(),
             range: RangePreset::ThisYear,
             range_start,
             range_end,
@@ -987,6 +1007,12 @@ impl App {
             match message {
                 Message::UnlockInput(value) => self.unlock_passphrase = value,
                 Message::UnlockSubmit => self.try_unlock(),
+                Message::ToggleRecoveryMode => {
+                    self.recovery_mode = !self.recovery_mode;
+                    self.unlock_error = None;
+                }
+                Message::RecoveryInput(value) => self.recovery_input = value,
+                Message::RecoverySubmit => self.try_recovery_unlock(),
                 _ => {}
             }
             return Task::none();
@@ -1616,6 +1642,14 @@ impl App {
             // encryption --------------------------------------------------------
             Message::UnlockInput(v) => self.unlock_passphrase = v,
             Message::UnlockSubmit => {}
+            Message::ToggleRecoveryMode => {}
+            Message::RecoveryInput(v) => self.recovery_input = v,
+            Message::RecoverySubmit => {}
+            Message::CopyRecoveryKey => {
+                if let Modal::RecoveryKey { key } = &self.modal {
+                    return iced::clipboard::write(key.clone());
+                }
+            }
             Message::LockNow => {
                 self.lock_now();
                 self.toast_ok("Database locked");
@@ -1638,6 +1672,28 @@ impl App {
                     }
                 }
             }
+            Message::ChangePassphrase(v) => self.new_passphrase = v,
+            Message::ChangePassphraseConfirm(v) => self.new_passphrase_confirm = v,
+            Message::SaveNewPassphrase => {
+                if self.new_passphrase.len() < 8 {
+                    self.toast_err("Use a passphrase of at least 8 characters");
+                } else if self.new_passphrase != self.new_passphrase_confirm {
+                    self.toast_err("Passphrases do not match");
+                } else {
+                    match self.change_passphrase() {
+                        Ok(()) => {
+                            self.new_passphrase.clear();
+                            self.new_passphrase_confirm.clear();
+                            self.toast_ok("Passphrase changed");
+                        }
+                        Err(e) => self.toast_err(format!("Could not change passphrase: {}", e)),
+                    }
+                }
+            }
+            Message::RegenerateRecoveryKey => match self.regenerate_recovery_key() {
+                Ok(()) => self.toast_ok("New recovery key generated"),
+                Err(e) => self.toast_err(format!("Could not create recovery key: {}", e)),
+            },
         }
 
         Task::none()
@@ -1679,6 +1735,7 @@ impl App {
                 self.db = db;
                 self.locked = false;
                 self.unlock_error = None;
+                self.recovery_mode = false;
                 self.db_key = Some(std::mem::take(&mut self.unlock_passphrase));
                 let _ = backup::automatic_backup(&self.db.conn, &backup_dir(), 24);
                 self.refresh();
@@ -1689,6 +1746,58 @@ impl App {
                 self.unlock_error = Some("Incorrect passphrase".to_string());
             }
         }
+    }
+
+    /// Unlock with a recovery key by unwrapping the stored passphrase.
+    fn try_recovery_unlock(&mut self) {
+        match recovery::unwrap(&recovery_path(), &self.recovery_input) {
+            Ok(passphrase) => match Database::open_with_key(&database_path(), &passphrase) {
+                Ok(db) => {
+                    self.db = db;
+                    self.locked = false;
+                    self.unlock_error = None;
+                    self.db_key = Some(passphrase);
+                    self.recovery_input.clear();
+                    self.recovery_mode = false;
+                    self.screen = Screen::Settings;
+                    let _ = backup::automatic_backup(&self.db.conn, &backup_dir(), 24);
+                    self.refresh();
+                    self.toast_ok("Unlocked with recovery key. Set a new passphrase.");
+                }
+                Err(_) => {
+                    self.recovery_input.clear();
+                    self.unlock_error =
+                        Some("Recovery key does not match this database".to_string());
+                }
+            },
+            Err(_) => {
+                self.recovery_input.clear();
+                self.unlock_error =
+                    Some("Invalid recovery key or missing recovery file".to_string());
+            }
+        }
+    }
+
+    /// Replace the live database with an encrypted copy and reopen it.
+    fn install_encrypted(&mut self, source: &Path, key: &str) -> crate::db::Result<()> {
+        let db_path = database_path();
+        // Release the live file handle before overwriting it (required on
+        // Windows).
+        let placeholder = Database::open(Path::new(":memory:"))?;
+        let old = std::mem::replace(&mut self.db, placeholder);
+        drop(old);
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+            let _ = std::fs::remove_file(sidecar);
+        }
+        std::fs::rename(source, &db_path).or_else(|_| {
+            // Windows cannot rename over an existing file.
+            std::fs::copy(source, &db_path)?;
+            std::fs::remove_file(source)
+        })?;
+        crate::utils::restrict_file(&db_path);
+        self.db = Database::open_with_key(&db_path, key)?;
+        Ok(())
     }
 
     /// Drop the open connection and clear cached data from memory.
@@ -1718,30 +1827,60 @@ impl App {
         self.db.export_encrypted(&encrypted_path, &key)?;
         drop(Database::open_with_key(&encrypted_path, &key)?);
 
-        let placeholder = Database::open(Path::new(":memory:"))?;
-        let old = std::mem::replace(&mut self.db, placeholder);
-        drop(old);
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = PathBuf::from(format!("{}{}", db_path.display(), suffix));
-            let _ = std::fs::remove_file(sidecar);
-        }
-        std::fs::rename(&encrypted_path, &db_path).or_else(|_| {
-            // Windows cannot rename over an existing file.
-            std::fs::copy(&encrypted_path, &db_path)?;
-            std::fs::remove_file(&encrypted_path)
-        })?;
-        crate::utils::restrict_file(&db_path);
+        // Prepare the recovery key before the swap so a failure here leaves
+        // the plaintext database usable.
+        let recovery_key = recovery::generate();
+        recovery::wrap(&recovery_path(), &key, &recovery_key)?;
+
+        self.install_encrypted(&encrypted_path, &key)?;
+        self.db_key = Some(key.clone());
 
         let marker = encryption_marker();
-        std::fs::write(&marker, b"encrypted")?;
+        let _ = std::fs::write(&marker, b"encrypted");
         crate::utils::restrict_file(&marker);
 
-        self.db = Database::open_with_key(&db_path, &key)?;
-        self.db_key = Some(key.clone());
         // Historical snapshots were plaintext; re-encrypt them so the
         // passphrase protects all data at rest. Best-effort: the live
         // database is already encrypted at this point.
         let _ = backup::encrypt_existing(&backup_dir(), &key);
+        self.modal = Modal::RecoveryKey { key: recovery_key };
+        Ok(())
+    }
+
+    /// Re-encrypt the database with a new passphrase and rotate the recovery
+    /// key, because the old recovery file wrapped the old passphrase.
+    fn change_passphrase(&mut self) -> crate::db::Result<()> {
+        let old_key = self
+            .db_key
+            .clone()
+            .ok_or_else(|| crate::db::DbError::Crypto("database is not encrypted".to_string()))?;
+        let new_key = self.new_passphrase.clone();
+        let db_path = database_path();
+        let temp = db_path.with_extension("db.rekey");
+
+        self.db.export_encrypted(&temp, &new_key)?;
+        drop(Database::open_with_key(&temp, &new_key)?);
+        self.install_encrypted(&temp, &new_key)?;
+        self.db_key = Some(new_key.clone());
+
+        // Older encrypted snapshots still use the previous passphrase.
+        let _ = backup::rekey_existing(&backup_dir(), Some(&old_key), &new_key);
+
+        let recovery_key = recovery::generate();
+        recovery::wrap(&recovery_path(), &new_key, &recovery_key)?;
+        self.modal = Modal::RecoveryKey { key: recovery_key };
+        Ok(())
+    }
+
+    /// Rotate the recovery key without changing the database passphrase.
+    fn regenerate_recovery_key(&mut self) -> crate::db::Result<()> {
+        let passphrase = self
+            .db_key
+            .clone()
+            .ok_or_else(|| crate::db::DbError::Crypto("database is not encrypted".to_string()))?;
+        let recovery_key = recovery::generate();
+        recovery::wrap(&recovery_path(), &passphrase, &recovery_key)?;
+        self.modal = Modal::RecoveryKey { key: recovery_key };
         Ok(())
     }
 }
@@ -1883,6 +2022,10 @@ fn backup_dir() -> PathBuf {
 
 fn encryption_marker() -> PathBuf {
     data_directory().join("encrypted.marker")
+}
+
+fn recovery_path() -> PathBuf {
+    data_directory().join(recovery::RECOVERY_FILE)
 }
 
 fn export_dir() -> PathBuf {

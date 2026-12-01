@@ -99,16 +99,29 @@ pub fn automatic_backup(
 /// encryption does not leave readable history behind. Returns how many files
 /// were rewritten.
 pub fn encrypt_existing(dir: &Path, key: &str) -> Result<usize> {
+    rekey_existing(dir, None, key)
+}
+
+/// Rewrite snapshots from `old_key` (or plaintext when `None`) to `new_key`.
+/// Files that cannot be opened are left untouched so one bad snapshot does not
+/// block the rest.
+pub fn rekey_existing(dir: &Path, old_key: Option<&str>, new_key: &str) -> Result<usize> {
     let mut rewritten = 0;
     for path in backups(dir)? {
-        if Database::is_encrypted(&path) {
+        let encrypted = Database::is_encrypted(&path);
+        if encrypted && old_key.is_none() {
             continue;
         }
         let outcome = (|| -> Result<()> {
-            let plain = Database::open(&path)?;
+            let plain = if encrypted {
+                Database::open_with_key(&path, old_key.unwrap_or_default())?
+            } else {
+                Database::open(&path)?
+            };
             let temp = path.with_extension("db.enc");
-            plain.export_encrypted(&temp, key)?;
+            plain.export_encrypted(&temp, new_key)?;
             drop(plain);
+            drop(Database::open_with_key(&temp, new_key)?);
             std::fs::remove_file(&path)?;
             std::fs::rename(&temp, &path).or_else(|_| {
                 std::fs::copy(&temp, &path)?;
@@ -286,6 +299,35 @@ mod tests {
             let restored = Database::open_with_key(&path, "correct horse battery staple").unwrap();
             assert_eq!(restored.get_all_clients().unwrap().len(), 1);
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rekey_existing_moves_snapshots_to_the_new_key() {
+        let dir = temp_dir("rekey");
+        let plain = dir.join("live.db");
+        let encrypted = dir.join("live-enc.db");
+        {
+            let db = Database::open(&plain).unwrap();
+            let mut client = Client::new();
+            client.name = "Rekey Co".to_string();
+            db.insert_client(&client).unwrap();
+            db.export_encrypted(&encrypted, "old-passphrase").unwrap();
+        }
+
+        let db = Database::open_with_key(&encrypted, "old-passphrase").unwrap();
+        let backups_dir = dir.join("backups");
+        let snapshot = create_backup(&db.conn, &backups_dir, "one").unwrap();
+        drop(db);
+
+        assert_eq!(
+            rekey_existing(&backups_dir, Some("old-passphrase"), "new-passphrase").unwrap(),
+            1
+        );
+        assert!(Database::open_with_key(&snapshot, "old-passphrase").is_err());
+        let restored = Database::open_with_key(&snapshot, "new-passphrase").unwrap();
+        assert_eq!(restored.get_all_clients().unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

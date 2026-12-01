@@ -5,6 +5,7 @@ pub mod expenses;
 pub mod invoices;
 pub mod items;
 pub mod payments;
+pub mod recovery;
 pub mod reports;
 pub mod settings;
 
@@ -22,6 +23,8 @@ pub enum DbError {
     Json(#[from] serde_json::Error),
     #[error("Parse error: {0}")]
     Parse(String),
+    #[error("Crypto error: {0}")]
+    Crypto(String),
     #[error("Not found")]
     NotFound,
 }

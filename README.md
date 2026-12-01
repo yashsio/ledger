@@ -17,7 +17,7 @@ A professional desktop accounting application built in Rust with the [iced](http
 - **PDF Export** — Branded A4 invoices with a status badge, bill-to block, wrapped line items, totals, payments, multi-page pagination, and page numbers
 - **Exact Decimals** — `rust_decimal` for precise monetary calculations
 - **Data Safety** — Daily automatic snapshots, manual backups, one-click restore, and full JSON export
-- **Encryption** — Optional SQLCipher encryption with a passphrase prompt at launch
+- **Encryption** — Optional SQLCipher encryption with a passphrase prompt and a one-time recovery key
 - **Themes** — Light and dark (gruvbox-inspired) palettes, toggleable from the sidebar
 - **Settings** — Company info, default currency, and tax defaults
 
@@ -41,6 +41,7 @@ src/
 │   ├── mod.rs            # SQLite connection, schema migrations, SQLCipher
 │   ├── audit.rs          # Append-only change history
 │   ├── backup.rs         # Snapshots, restore, and JSON export
+│   ├── recovery.rs       # Recovery-key wrapping and validation
 │   ├── clients.rs        # Client CRUD + search + outstanding balance
 │   ├── invoices.rs       # Invoice CRUD with nested line items
 │   ├── items.rs          # Item catalog CRUD + search
@@ -104,7 +105,13 @@ On Unix, the data directory and subdirectories are created with mode `0700`, and
 
 Encryption is opt-in. Set a passphrase of at least 8 characters under **Settings → Encryption**; the existing database is copied through SQLCipher's `sqlcipher_export`, verified, and swapped in. On the next launch Ledger shows a passphrase screen and opens nothing until the key is validated.
 
-The passphrase is never written to disk. Losing it means the database cannot be recovered — keep an offline copy of the passphrase and a recent backup. Snapshots created before encryption are re-encrypted during the migration so readable history is not left behind, and backups made while unlocked inherit the same encryption. JSON/CSV/PDF exports are intentionally plaintext once written, so store them accordingly.
+Enabling encryption also generates a **recovery key** — eight groups of eight hexadecimal characters, shown once. Ledger stores only an AES-256-GCM wrap of the passphrase in `recovery.key` (mode `0600`), never the recovery key itself. Save the printed key offline; it is the fallback if the passphrase is forgotten. The unlock screen has a **Use recovery key** option.
+
+The recovery key works together with the `recovery.key` file in the data directory. If you move a database backup to another machine, copy that file too, or use the passphrase instead.
+
+Changing the passphrase, or pressing **New recovery key**, rotates the recovery key and shows the replacement once; the previous recovery key stops working. The passphrase itself is never written to disk in plaintext, and snapshots created before encryption are re-encrypted during the migration. Backups made while unlocked inherit the same encryption, and JSON/CSV/PDF exports are intentionally plaintext once written, so store them accordingly.
+
+If both the passphrase and the recovery key are lost, the database cannot be decrypted. Keep the recovery key somewhere separate from the database and its backups.
 
 ### Schema
 
@@ -227,6 +234,7 @@ PDFs are saved to the data directory under `invoices/` as `{INVOICE_NUMBER}.pdf`
 | `iced` 0.14 | GUI framework (WGpu GPU renderer with tiny-skia fallback, X11/Wayland) |
 | `rusqlite` 0.32 | SQLite + SQLCipher (bundled, vendored OpenSSL) |
 | `rust_decimal` 1.36 | Exact decimal arithmetic for money |
+| `aes-gcm` 0.10 | Recovery-key wrapping (AES-256-GCM) |
 | `printpdf` 0.8 | PDF generation |
 | `chrono` | Date parsing and formatting |
 | `thiserror` | Ergonomic error types |

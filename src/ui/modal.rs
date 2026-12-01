@@ -91,6 +91,7 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
         Modal::Payments => Some(payments_modal(app)),
         Modal::Confirm { title, message, .. } => Some(confirm_modal(title, message)),
         Modal::ConfirmRestore { path } => Some(restore_modal(path)),
+        Modal::RecoveryKey { key } => Some(recovery_modal(key)),
     }
 }
 
@@ -941,6 +942,53 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
 // ---------------------------------------------------------------------------
 // Confirm delete
 // ---------------------------------------------------------------------------
+
+fn recovery_modal(key: &str) -> Element<'static, Message> {
+    let key = wrap_key(key);
+    let body = column![
+        text(
+            "This key is shown only once and is not stored anywhere. Keep it \
+             somewhere safe: it unlocks the encrypted passphrase stored in the \
+             data folder, so keep it with your database backups."
+                .to_string()
+        )
+        .size(14)
+        .style(theme::text_muted)
+        .width(Fill),
+        Space::new().height(14),
+        container(text(key).size(16).style(theme::text_primary))
+            .padding(14)
+            .width(Fill)
+            .style(theme::card),
+        Space::new().height(18),
+        row![
+            soft_btn("Copy to clipboard", Message::CopyRecoveryKey),
+            hfill(),
+            primary_btn("I've saved it", Message::CloseModal),
+        ]
+        .spacing(10),
+    ];
+
+    overlay(
+        column![
+            header("Save your recovery key"),
+            Space::new().height(16),
+            body
+        ]
+        .into(),
+        Length::Fixed(600.0),
+        Length::Shrink,
+    )
+}
+
+fn wrap_key(key: &str) -> String {
+    let groups: Vec<&str> = key.split('-').collect();
+    if groups.len() == 8 {
+        format!("{}\n{}", groups[..4].join("-"), groups[4..].join("-"))
+    } else {
+        key.to_string()
+    }
+}
 
 fn restore_modal(path: &std::path::Path) -> Element<'static, Message> {
     let body = column![

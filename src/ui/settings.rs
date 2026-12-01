@@ -244,6 +244,55 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(10)
             .align_y(iced::Center),
+            vspace(14),
+            container(iced::widget::Space::new().height(1))
+                .width(Fill)
+                .style(theme::divider),
+            vspace(14),
+            text("Change passphrase".to_string())
+                .size(13)
+                .style(theme::text_primary),
+            row![
+                field(
+                    "New passphrase",
+                    text_input("At least 8 characters", &app.new_passphrase)
+                        .on_input(Message::ChangePassphrase)
+                        .secure(true)
+                        .padding([9, 12])
+                        .width(Fill)
+                        .style(theme::text_input)
+                        .into(),
+                ),
+                field(
+                    "Confirm new passphrase",
+                    text_input("Repeat passphrase", &app.new_passphrase_confirm)
+                        .on_input(Message::ChangePassphraseConfirm)
+                        .secure(true)
+                        .padding([9, 12])
+                        .width(Fill)
+                        .style(theme::text_input)
+                        .into(),
+                ),
+            ]
+            .spacing(14),
+            vspace(6),
+            row![
+                primary_btn("Change passphrase", Message::SaveNewPassphrase),
+                text("Changing the passphrase also creates a new recovery key.".to_string())
+                    .size(12)
+                    .style(theme::text_muted),
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
+            vspace(10),
+            row![
+                soft_btn("New recovery key", Message::RegenerateRecoveryKey),
+                text("Rotate the recovery key and show it once.".to_string())
+                    .size(12)
+                    .style(theme::text_muted),
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
         ]
         .spacing(6)
         .width(Fill)
@@ -285,9 +334,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             vspace(6),
             row![
                 primary_btn("Encrypt database", Message::EnableEncryption),
-                text("There is no recovery if the passphrase is lost.".to_string())
-                    .size(12)
-                    .style(theme::text_muted),
+                text(
+                    "A recovery key is generated next; save it somewhere safe.".to_string()
+                )
+                .size(12)
+                .style(theme::text_muted),
             ]
             .spacing(10)
             .align_y(iced::Center),
