@@ -314,8 +314,8 @@ Releases are tag-driven. The tag must match the version in `Cargo.toml`:
 
 ```bash
 # Bump [package].version in Cargo.toml first, then:
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 The [release workflow](.github/workflows/release.yml) validates the tag, builds
@@ -393,14 +393,46 @@ and variables → Actions**.
 # -> dist/ledger-<version>-<target>.tar.gz.sha256
 ```
 
-The tarball contains the binary, README, LICENSE, desktop entry, SVG/PNG icons,
-and an `install.sh` that installs into `~/.local` (or `$PREFIX`):
+The tarball contains a `ledger` launcher, the `ledger-bin` application, README,
+LICENSE, desktop entry, SVG/PNG icons, and an `install.sh` that installs into
+`~/.local` (or `$PREFIX`):
 
 ```bash
 tar xzf ledger-<version>-x86_64-unknown-linux-gnu.tar.gz
 cd ledger-<version>-x86_64-unknown-linux-gnu
 ./install.sh
 ```
+
+Run `./ledger`, not `./ledger-bin`. The launcher is what makes the prebuilt
+binary start on NixOS by adding the GUI libraries from the Nix store to the
+loader path. `install.sh` installs both files.
+
+### Troubleshooting a Linux release that does not start
+
+Ledger's windowing stack loads `libwayland-client` and `libxkbcommon` when it
+starts. A generic tarball built on Ubuntu cannot find them on NixOS, where
+packages live in the Nix store instead of `/usr/lib`. That is the cause of the
+`XKBNotFound` panic (or `NoWaylandLib`).
+
+- **NixOS:** run `./ledger` from the tarball (the launcher adds the store
+  libraries), or install the flake directly:
+  ```bash
+  nix run github:yashsio/ledger
+  nix profile install github:yashsio/ledger
+  ```
+  Running `./ledger-bin` directly skips that detection and will fail unless the
+  libraries are already on your loader path. For a raw binary without the
+  launcher, enable `programs.nix-ld.enable = true;` and add `libxkbcommon` and
+  `wayland` to `programs.nix-ld.libraries`.
+- **Debian/Ubuntu:** `sudo apt install libxkbcommon0 libwayland-client0`
+- **Fedora:** `sudo dnf install libxkbcommon wayland`
+- **Arch:** `sudo pacman -S libxkbcommon wayland`
+- **Older distributions:** the prebuilt binary needs glibc 2.35 or newer (the
+  `ubuntu-22.04` baseline). Build from source instead with
+  `nix develop && cargo build --release`, or use the flake.
+
+If a required library is missing, Ledger now prints these instructions instead
+of only the raw winit panic.
 
 ### Linux — Nix package, launcher, and icons
 

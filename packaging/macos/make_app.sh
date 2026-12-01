@@ -158,6 +158,11 @@ if [ -n "${CODESIGN_IDENTITY:-}" ]; then
   codesign --force --deep --options runtime --timestamp \
     --sign "$CODESIGN_IDENTITY" "$APP"
   codesign --verify --deep --strict --verbose=2 "$APP"
+else
+  # Ad-hoc signing is free and avoids the misleading "app is damaged"
+  # Gatekeeper error on Apple silicon. Users still confirm the first launch.
+  echo "Ad-hoc signing $APP (no Developer ID configured)"
+  codesign --force --deep --sign - "$APP"
 fi
 
 if [ "$MAKE_DMG" -eq 1 ]; then
