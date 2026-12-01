@@ -130,6 +130,9 @@ jobs:
     name: Windows x86_64
     needs: validate
     runs-on: windows-latest
+    env:
+      WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -175,6 +178,13 @@ jobs:
             arch: x86_64
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
+    env:
+      APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      CODESIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -191,6 +201,24 @@ jobs:
         with:
           key: release-macos-${{ matrix.arch }}
 
+      - name: Import Developer ID certificate (optional)
+        if: env.APPLE_CERTIFICATE_P12 != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/ledger-signing.keychain-db"
+          echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p ledger "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p ledger "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k ledger "$keychain"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
       - name: Build and package
         env:
           VERSION: ${{ needs.validate.outputs.version }}
@@ -201,6 +229,27 @@ jobs:
             --version "$VERSION" \
             --dmg \
             --zip
+
+      - name: Notarize (optional)
+        if: env.APPLE_CERTIFICATE_P12 != '' && env.APPLE_ID != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for artifact in dist/*.dmg dist/*.zip; do
+            xcrun notarytool submit "$artifact" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --wait
+            xcrun stapler staple "$artifact" || true
+          done
+          # Stapling rewrites the DMG, so refresh the published checksums.
+          cd dist
+          for artifact in *.dmg *.zip; do
+            [ -f "$artifact" ] || continue
+            shasum -a 256 "$artifact" > "$artifact.sha256"
+          done
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v7

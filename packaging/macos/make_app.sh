@@ -153,6 +153,13 @@ PLIST
 
 echo "Built: $(pwd)/$APP"
 
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+  echo "Signing $APP with $CODESIGN_IDENTITY"
+  codesign --force --deep --options runtime --timestamp \
+    --sign "$CODESIGN_IDENTITY" "$APP"
+  codesign --verify --deep --strict --verbose=2 "$APP"
+fi
+
 if [ "$MAKE_DMG" -eq 1 ]; then
   DMG="dist/ledger-$VERSION-macos-$ARCH.dmg"
   rm -f "$DMG" "$DMG.sha256"

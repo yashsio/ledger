@@ -1,3 +1,5 @@
+pub mod audit;
+pub mod backup;
 pub mod clients;
 pub mod expenses;
 pub mod invoices;
@@ -7,13 +9,17 @@ pub mod reports;
 pub mod settings;
 
 use rusqlite::Connection;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
     #[error("Parse error: {0}")]
     Parse(String),
     #[error("Not found")]
@@ -22,6 +28,9 @@ pub enum DbError {
 
 pub type Result<T> = std::result::Result<T, DbError>;
 
+/// Current schema version, tracked with SQLite's `PRAGMA user_version`.
+pub const SCHEMA_VERSION: i32 = 2;
+
 pub struct Database {
     pub conn: Connection,
 }
@@ -29,13 +38,104 @@ pub struct Database {
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA foreign_keys=ON;
+             PRAGMA busy_timeout=5000;",
+        )?;
         let mut db = Self { conn };
         db.migrate()?;
+        db.restrict_storage_permissions(path);
         Ok(db)
     }
 
+    /// Open a SQLCipher-encrypted database, verifying the passphrase.
+    pub fn open_with_key(path: &Path, key: &str) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::apply_key(&conn, key)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA foreign_keys=ON;
+             PRAGMA busy_timeout=5000;",
+        )?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        db.restrict_storage_permissions(path);
+        Ok(db)
+    }
+
+    /// Apply and verify a SQLCipher passphrase on an open connection.
+    pub(crate) fn apply_key(conn: &Connection, key: &str) -> Result<()> {
+        let escaped = key.replace('\'', "''");
+        conn.execute_batch(&format!("PRAGMA key = '{escaped}';"))?;
+        // Any read forces SQLCipher to derive and validate the key.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        Ok(())
+    }
+
+    /// True when the file on disk is not a plaintext SQLite database.
+    pub fn is_encrypted(path: &Path) -> bool {
+        use std::io::Read;
+        let mut header = [0u8; 16];
+        match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)) {
+            Ok(()) => header != *b"SQLite format 3\0",
+            Err(_) => false,
+        }
+    }
+
+    /// Write an encrypted copy of this database to `target`.
+    pub fn export_encrypted(&self, target: &Path, key: &str) -> Result<()> {
+        if target.exists() {
+            std::fs::remove_file(target)?;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+            crate::utils::restrict_dir(parent);
+        }
+        let path = target.to_string_lossy().replace('\'', "''");
+        let key = key.replace('\'', "''");
+        self.conn.execute_batch(&format!(
+            "ATTACH DATABASE '{path}' AS encrypted KEY '{key}';
+             SELECT sqlcipher_export('encrypted');
+             DETACH DATABASE encrypted;"
+        ))?;
+        crate::utils::restrict_file(target);
+        Ok(())
+    }
+
+    /// Determine the schema version recorded in this database.
+    pub fn schema_version(&self) -> Result<i32> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
+    /// Tighten permissions on the database and its WAL sidecar files.
+    fn restrict_storage_permissions(&self, path: &Path) {
+        if path == Path::new(":memory:") {
+            return;
+        }
+        crate::utils::restrict_file(path);
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{}", path.display(), suffix));
+            if sidecar.exists() {
+                crate::utils::restrict_file(&sidecar);
+            }
+        }
+    }
+
     fn migrate(&mut self) -> Result<()> {
+        // Refuse to open a database written by a newer release: running old
+        // code against a newer schema risks silent data loss.
+        let current = self.schema_version()?;
+        if current > SCHEMA_VERSION {
+            return Err(DbError::Parse(format!(
+                "database schema v{current} is newer than this release supports (v{SCHEMA_VERSION})"
+            )));
+        }
+
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS clients (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,7 +216,31 @@ impl Database {
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL DEFAULT ''
-            );",
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                entity     TEXT NOT NULL,
+                entity_id  INTEGER,
+                action     TEXT NOT NULL,
+                details    TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_log_created
+                ON audit_log(created_at DESC);
+
+            CREATE TRIGGER IF NOT EXISTS audit_log_no_update
+                BEFORE UPDATE ON audit_log
+            BEGIN
+                SELECT RAISE(ABORT, 'audit log is append-only');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
+                BEFORE DELETE ON audit_log
+            BEGIN
+                SELECT RAISE(ABORT, 'audit log is append-only');
+            END;",
         )?;
 
         // Migration: add amount_paid to existing invoices if missing
@@ -157,6 +281,10 @@ impl Database {
             "reference",
             "reference TEXT NOT NULL DEFAULT ''",
         )?;
+
+        // Record the schema version once all migrations have been applied.
+        self.conn
+            .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
 
         Ok(())
     }
@@ -797,6 +925,75 @@ mod tests {
         let fetched = db.get_invoice(id).unwrap();
         assert!(fetched.lines.is_empty());
         assert_eq!(fetched.grand_total, Decimal::ZERO);
+    }
+
+    // ===== DATA INTEGRITY =====
+
+    #[test]
+    fn test_encrypted_database_round_trips() {
+        let dir =
+            std::env::temp_dir().join(format!("ledger-encryption-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain_path = dir.join("plain.db");
+        let encrypted_path = dir.join("encrypted.db");
+
+        {
+            let db = Database::open(&plain_path).unwrap();
+            let mut client = Client::new();
+            client.name = "Secret Co".to_string();
+            db.insert_client(&client).unwrap();
+            db.export_encrypted(&encrypted_path, "correct horse battery staple")
+                .unwrap();
+        }
+
+        assert!(Database::is_encrypted(&encrypted_path));
+        assert!(!Database::is_encrypted(&plain_path));
+        assert!(Database::open(&encrypted_path).is_err());
+        assert!(Database::open_with_key(&encrypted_path, "wrong").is_err());
+
+        let db = Database::open_with_key(&encrypted_path, "correct horse battery staple").unwrap();
+        let clients = db.get_all_clients().unwrap();
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].name, "Secret Co");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_schema_version_is_recorded() {
+        let db = test_db();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn test_audit_log_records_changes_and_is_append_only() {
+        let db = test_db();
+        let mut inv = Invoice::new(
+            "INV-AUDIT".to_string(),
+            "$".to_string(),
+            Decimal::ZERO,
+            "Tax".to_string(),
+        );
+        inv.client_name = "Audit".to_string();
+        inv.lines.push(InvoiceLine::new(
+            "Service".to_string(),
+            Decimal::ONE,
+            Decimal::from(100),
+        ));
+        inv.compute_totals();
+        let id = db.insert_invoice(&inv).unwrap();
+
+        let entries = db.recent_audit(10).unwrap();
+        assert!(entries
+            .iter()
+            .any(|e| e.entity == "invoice" && e.entity_id == Some(id) && e.action == "created"));
+
+        assert!(db.conn.execute("DELETE FROM audit_log", []).is_err());
+        assert!(db
+            .conn
+            .execute("UPDATE audit_log SET action = 'tampered'", [])
+            .is_err());
     }
 
     #[test]

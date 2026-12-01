@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use serde::Serialize;
 
 pub const EXPENSE_CATEGORIES: &[&str] = &[
     "General",
@@ -16,7 +17,7 @@ pub const EXPENSE_CATEGORIES: &[&str] = &[
     "Other",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Expense {
     pub id: Option<i64>,
     pub date: NaiveDate,

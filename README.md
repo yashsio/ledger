@@ -16,6 +16,8 @@ A professional desktop accounting application built in Rust with the [iced](http
 - **Payment Recording** — Record partial/full payments with automatic invoice status updates
 - **PDF Export** — Branded A4 invoices with a status badge, bill-to block, wrapped line items, totals, payments, multi-page pagination, and page numbers
 - **Exact Decimals** — `rust_decimal` for precise monetary calculations
+- **Data Safety** — Daily automatic snapshots, manual backups, one-click restore, and full JSON export
+- **Encryption** — Optional SQLCipher encryption with a passphrase prompt at launch
 - **Themes** — Light and dark (gruvbox-inspired) palettes, toggleable from the sidebar
 - **Settings** — Company info, default currency, and tax defaults
 
@@ -36,7 +38,9 @@ src/
 │   ├── settings.rs       # Company configuration
 │   └── transaction.rs    # Legacy Transaction, Category (retained for DB compat)
 ├── db/
-│   ├── mod.rs            # SQLite connection and schema migrations
+│   ├── mod.rs            # SQLite connection, schema migrations, SQLCipher
+│   ├── audit.rs          # Append-only change history
+│   ├── backup.rs         # Snapshots, restore, and JSON export
 │   ├── clients.rs        # Client CRUD + search + outstanding balance
 │   ├── invoices.rs       # Invoice CRUD with nested line items
 │   ├── items.rs          # Item catalog CRUD + search
@@ -60,7 +64,8 @@ src/
     ├── expenses.rs       # Expense tracking
     ├── payments.rs       # Payment history
     ├── reports.rs        # P&L, outstanding, statements, CSV export
-    └── settings.rs       # Company info and defaults
+    ├── settings.rs       # Company info, backups, and encryption
+    └── unlock.rs         # Passphrase screen for encrypted databases
 ```
 
 ## Screens
@@ -80,10 +85,26 @@ The app is fully mouse-driven: use the sidebar to navigate, buttons and inline r
 
 ## Database
 
-Uses SQLite via `rusqlite` with the `bundled` feature. Stored at:
+Uses SQLite via `rusqlite`, compiled with `bundled-sqlcipher-vendored-openssl`. Databases are plaintext by default and can be encrypted with SQLCipher from **Settings → Encryption**. Stored at:
 
 - **Linux/macOS:** `~/.local/share/ledger/ledger.db` on Linux, `~/Library/Application Support/com.ledger.Ledger/ledger.db` on macOS
 - **Windows:** `%APPDATA%\ledger\Ledger\data\ledger.db`
+
+### Data safety
+
+- A snapshot is written once per day to `backups/` on launch and pruned to the 12 newest files.
+- **Settings → Data safety → Back up now** creates a manual snapshot.
+- **Restore backup…** validates the selected file with `PRAGMA integrity_check`, confirms that it is a Ledger database, then keeps a `pre-restore` snapshot before replacing the live file. WAL sidecars are removed so stale pages cannot be replayed.
+- **Export JSON** writes a complete, human-readable copy of settings, clients, items, expenses, invoices, and payments to `exports/`.
+- Every invoice and payment change is written to an append-only `audit_log` table in the same transaction as the change. Triggers reject `UPDATE` and `DELETE` on that table.
+
+On Unix, the data directory and subdirectories are created with mode `0700`, and the database, WAL/SHM sidecars, PDFs, CSVs, snapshots, and exports are restricted to mode `0600`.
+
+### Encryption
+
+Encryption is opt-in. Set a passphrase of at least 8 characters under **Settings → Encryption**; the existing database is copied through SQLCipher's `sqlcipher_export`, verified, and swapped in. On the next launch Ledger shows a passphrase screen and opens nothing until the key is validated.
+
+The passphrase is never written to disk. Losing it means the database cannot be recovered — keep an offline copy of the passphrase and a recent backup. Snapshots created before encryption are re-encrypted during the migration so readable history is not left behind, and backups made while unlocked inherit the same encryption. JSON/CSV/PDF exports are intentionally plaintext once written, so store them accordingly.
 
 ### Schema
 
@@ -172,6 +193,16 @@ CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+
+-- Append-only change history (invoice/payment create, update, delete)
+CREATE TABLE audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity     TEXT NOT NULL,
+    entity_id  INTEGER,
+    action     TEXT NOT NULL,
+    details    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 ```
 
 ## PDF Invoices
@@ -194,7 +225,7 @@ PDFs are saved to the data directory under `invoices/` as `{INVOICE_NUMBER}.pdf`
 | Crate | Purpose |
 |-------|---------|
 | `iced` 0.14 | GUI framework (WGpu GPU renderer with tiny-skia fallback, X11/Wayland) |
-| `rusqlite` 0.32 | SQLite database (bundled) |
+| `rusqlite` 0.32 | SQLite + SQLCipher (bundled, vendored OpenSSL) |
 | `rust_decimal` 1.36 | Exact decimal arithmetic for money |
 | `printpdf` 0.8 | PDF generation |
 | `chrono` | Date parsing and formatting |
@@ -291,8 +322,30 @@ and packages:
 
 All artifacts are published to a GitHub Release with a combined
 `SHA256SUMS.txt`. You can also run the workflow manually from the Actions tab
-with an existing tag. macOS and Windows builds are unsigned; on macOS you may
-need to right-click the app and choose **Open** the first time.
+with an existing tag.
+
+### Code signing and notarization
+
+Builds are unsigned by default. The release workflow gains macOS signing and
+notarization automatically when these repository secrets exist:
+
+| Secret | Purpose |
+|--------|---------|
+| `APPLE_CERTIFICATE_P12` | Base64-encoded Developer ID Application certificate (`.p12`) |
+| `APPLE_CERTIFICATE_PASSWORD` | Password for the `.p12` |
+| `APPLE_SIGNING_IDENTITY` | Common name, e.g. `Developer ID Application: Acme (TEAMID)` |
+| `APPLE_ID` | Apple ID used for notarization |
+| `APPLE_TEAM_ID` | Apple Developer team ID |
+| `APPLE_APP_PASSWORD` | App-specific password for notarization |
+| `WINDOWS_CERTIFICATE_PFX` | Base64-encoded Authenticode certificate (`.pfx`) |
+| `WINDOWS_CERTIFICATE_PASSWORD` | Password for the `.pfx` |
+
+`packaging/macos/make_app.sh` signs the `.app` with a hardened runtime when
+`CODESIGN_IDENTITY` is set, then the workflow notarizes and staples the DMG/ZIP.
+`packaging/windows/package.ps1` signs `ledger.exe` with `signtool` when
+`WINDOWS_CERTIFICATE_PFX` is set, before the ZIP and checksums are produced.
+Without those secrets both scripts keep producing the same unsigned artifacts
+as before, and macOS users can right-click the app and choose **Open** once.
 
 ## Packaging
 

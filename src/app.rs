@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -7,6 +7,8 @@ use chrono::{Datelike, Local, NaiveDate};
 use iced::{Element, Size, Subscription, Task, Theme};
 use rust_decimal::Decimal;
 
+use crate::db::audit::AuditEntry;
+use crate::db::backup;
 use crate::db::reports::{ClientStatement, OutstandingInvoice, ProfitLossReport, RevenueByPeriod};
 use crate::db::Database;
 use crate::models::{
@@ -468,6 +470,9 @@ pub enum Modal {
         message: String,
         target: DeleteTarget,
     },
+    ConfirmRestore {
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -602,6 +607,20 @@ pub enum Message {
 
     // settings
     SaveSettings,
+
+    // data safety
+    BackupNow,
+    PickRestore,
+    ConfirmRestore,
+    ExportJson,
+
+    // encryption
+    UnlockInput(String),
+    UnlockSubmit,
+    LockNow,
+    EncryptPassphrase(String),
+    EncryptConfirm(String),
+    EnableEncryption,
 }
 
 // ---------------------------------------------------------------------------
@@ -656,6 +675,18 @@ pub struct App {
     pub payment_invoice: Option<i64>,
     pub modal_payments: Vec<Payment>,
 
+    // data safety
+    pub backups: Vec<PathBuf>,
+    pub audit: Vec<AuditEntry>,
+
+    // encryption
+    pub locked: bool,
+    pub db_key: Option<String>,
+    pub unlock_passphrase: String,
+    pub unlock_error: Option<String>,
+    pub encrypt_passphrase: String,
+    pub encrypt_confirm: String,
+
     // reports range
     pub range: RangePreset,
     pub range_start: String,
@@ -671,7 +702,18 @@ impl Default for App {
 impl App {
     pub fn new() -> Self {
         let path = database_path();
-        let db = Database::open(&path).expect("failed to open ledger database");
+        let encrypted = Database::is_encrypted(&path);
+        if !encrypted && path.exists() {
+            // Clear a marker left behind by an interrupted or manual restore.
+            let _ = std::fs::remove_file(encryption_marker());
+        }
+        // While locked we hold an empty in-memory database so the UI never
+        // touches the encrypted file without a key.
+        let db = if encrypted {
+            Database::open(Path::new(":memory:")).expect("failed to open temporary database")
+        } else {
+            Database::open(&path).expect("failed to open ledger database")
+        };
         let (range_start, range_end) = range_dates(RangePreset::ThisYear);
         let mut app = Self {
             db,
@@ -709,11 +751,24 @@ impl App {
             payment_form: PaymentForm::default(),
             payment_invoice: None,
             modal_payments: Vec::new(),
+            backups: Vec::new(),
+            audit: Vec::new(),
+            locked: encrypted,
+            db_key: None,
+            unlock_passphrase: String::new(),
+            unlock_error: None,
+            encrypt_passphrase: String::new(),
+            encrypt_confirm: String::new(),
             range: RangePreset::ThisYear,
             range_start,
             range_end,
         };
-        app.refresh();
+        // Keep a rolling daily snapshot so a bad edit or failed upgrade is
+        // always recoverable. Failures are non-fatal.
+        if !encrypted {
+            let _ = backup::automatic_backup(&app.db.conn, &backup_dir(), 24);
+            app.refresh();
+        }
         app
     }
 
@@ -767,6 +822,8 @@ impl App {
         self.invoices = self.db.get_all_invoices().unwrap_or_default();
         self.payments = self.db.get_all_payments().unwrap_or_default();
         self.settings = self.db.get_settings().unwrap_or_default();
+        self.backups = backup::backups(&backup_dir()).unwrap_or_default();
+        self.audit = self.db.recent_audit(8).unwrap_or_default();
 
         let mut balances: HashMap<i64, Decimal> = HashMap::new();
         for inv in &self.invoices {
@@ -926,6 +983,14 @@ impl App {
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.locked {
+            match message {
+                Message::UnlockInput(value) => self.unlock_passphrase = value,
+                Message::UnlockSubmit => self.try_unlock(),
+                _ => {}
+            }
+            return Task::none();
+        }
         match message {
             Message::Navigate(screen) => {
                 self.screen = screen;
@@ -1150,11 +1215,15 @@ impl App {
                     Ok(invoice) => {
                         let dir = data_directory().join("invoices");
                         let _ = std::fs::create_dir_all(&dir);
+                        crate::utils::restrict_dir(&dir);
                         let safe = sanitize_filename(&invoice.invoice_number);
                         let path = dir.join(format!("{}.pdf", safe));
                         let exporter = PrintPdfExporter;
                         match exporter.export_invoice(&invoice, &settings, &path) {
-                            Ok(()) => self.toast_ok(format!("Exported {}", path.display())),
+                            Ok(()) => {
+                                crate::utils::restrict_file(&path);
+                                self.toast_ok(format!("Exported {}", path.display()));
+                            }
                             Err(e) => self.toast_err(format!("PDF export failed: {}", e)),
                         }
                     }
@@ -1498,9 +1567,182 @@ impl App {
                 Ok(()) => self.toast_ok("Settings saved"),
                 Err(e) => self.toast_err(format!("Could not save settings: {}", e)),
             },
+
+            // data safety --------------------------------------------------------
+            Message::BackupNow => {
+                match backup::create_backup(&self.db.conn, &backup_dir(), "manual") {
+                    Ok(path) => {
+                        self.toast_ok(format!("Backup created: {}", path.display()));
+                        self.refresh();
+                    }
+                    Err(e) => self.toast_err(format!("Backup failed: {}", e)),
+                }
+            }
+            Message::PickRestore => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Ledger database", &["db"])
+                    .pick_file()
+                {
+                    match backup::validate_database(&path, self.db_key.as_deref()) {
+                        Ok(()) => self.modal = Modal::ConfirmRestore { path },
+                        Err(e) => self.toast_err(format!("Cannot restore that file: {}", e)),
+                    }
+                }
+            }
+            Message::ConfirmRestore => {
+                let path = match std::mem::replace(&mut self.modal, Modal::None) {
+                    Modal::ConfirmRestore { path } => path,
+                    other => {
+                        self.modal = other;
+                        return Task::none();
+                    }
+                };
+                match self.restore_database(&path) {
+                    Ok(()) => {
+                        self.refresh();
+                        self.toast_ok("Database restored");
+                    }
+                    Err(e) => self.toast_err(format!("Restore failed: {}", e)),
+                }
+            }
+            Message::ExportJson => {
+                let path = export_dir().join(format!("ledger-export-{}.json", today()));
+                match backup::export_json(&self.db, &path) {
+                    Ok(()) => self.toast_ok(format!("Exported {}", path.display())),
+                    Err(e) => self.toast_err(format!("Export failed: {}", e)),
+                }
+            }
+
+            // encryption --------------------------------------------------------
+            Message::UnlockInput(v) => self.unlock_passphrase = v,
+            Message::UnlockSubmit => {}
+            Message::LockNow => {
+                self.lock_now();
+                self.toast_ok("Database locked");
+            }
+            Message::EncryptPassphrase(v) => self.encrypt_passphrase = v,
+            Message::EncryptConfirm(v) => self.encrypt_confirm = v,
+            Message::EnableEncryption => {
+                if self.encrypt_passphrase.len() < 8 {
+                    self.toast_err("Use a passphrase of at least 8 characters");
+                } else if self.encrypt_passphrase != self.encrypt_confirm {
+                    self.toast_err("Passphrases do not match");
+                } else {
+                    match self.enable_encryption() {
+                        Ok(()) => {
+                            self.encrypt_passphrase.clear();
+                            self.encrypt_confirm.clear();
+                            self.toast_ok("Database encrypted");
+                        }
+                        Err(e) => self.toast_err(format!("Encryption failed: {}", e)),
+                    }
+                }
+            }
         }
 
         Task::none()
+    }
+
+    /// Replace the live database with a validated backup, keeping a snapshot
+    /// of the current data first so a restore can itself be undone.
+    fn restore_database(&mut self, source: &Path) -> crate::db::Result<()> {
+        let _ = backup::create_backup(&self.db.conn, &backup_dir(), "pre-restore");
+
+        let db_path = database_path();
+        // Swap in a throwaway connection so the live file handle is released
+        // before it is overwritten (required on Windows).
+        let placeholder = Database::open(Path::new(":memory:"))?;
+        let old = std::mem::replace(&mut self.db, placeholder);
+        drop(old);
+
+        // Stale WAL/SHM frames would otherwise be replayed over the restored
+        // database.
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+            let _ = std::fs::remove_file(sidecar);
+        }
+
+        std::fs::copy(source, &db_path)?;
+        crate::utils::restrict_file(&db_path);
+        self.db = match self.db_key.as_deref() {
+            Some(key) => Database::open_with_key(&db_path, key)?,
+            None => Database::open(&db_path)?,
+        };
+        Ok(())
+    }
+
+    /// Unlock the encrypted database with the entered passphrase.
+    fn try_unlock(&mut self) {
+        let path = database_path();
+        match Database::open_with_key(&path, &self.unlock_passphrase) {
+            Ok(db) => {
+                self.db = db;
+                self.locked = false;
+                self.unlock_error = None;
+                self.db_key = Some(std::mem::take(&mut self.unlock_passphrase));
+                let _ = backup::automatic_backup(&self.db.conn, &backup_dir(), 24);
+                self.refresh();
+                self.toast_ok("Database unlocked");
+            }
+            Err(_) => {
+                self.unlock_passphrase.clear();
+                self.unlock_error = Some("Incorrect passphrase".to_string());
+            }
+        }
+    }
+
+    /// Drop the open connection and clear cached data from memory.
+    fn lock_now(&mut self) {
+        let placeholder = Database::open(Path::new(":memory:")).expect("temporary database");
+        self.db = placeholder;
+        self.db_key = None;
+        self.locked = true;
+        self.unlock_passphrase.clear();
+        self.unlock_error = None;
+        self.modal = Modal::None;
+        self.refresh();
+    }
+
+    /// Convert the plaintext database to a SQLCipher-encrypted one in place.
+    fn enable_encryption(&mut self) -> crate::db::Result<()> {
+        if self.db_key.is_some() {
+            return Ok(());
+        }
+        let key = self.encrypt_passphrase.clone();
+        let db_path = database_path();
+        let encrypted_path = db_path.with_extension("db.enc");
+
+        // Keep a plaintext snapshot of the pre-encryption state, then verify
+        // the encrypted copy opens before replacing the live database.
+        let _ = backup::create_backup(&self.db.conn, &backup_dir(), "pre-encrypt");
+        self.db.export_encrypted(&encrypted_path, &key)?;
+        drop(Database::open_with_key(&encrypted_path, &key)?);
+
+        let placeholder = Database::open(Path::new(":memory:"))?;
+        let old = std::mem::replace(&mut self.db, placeholder);
+        drop(old);
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+            let _ = std::fs::remove_file(sidecar);
+        }
+        std::fs::rename(&encrypted_path, &db_path).or_else(|_| {
+            // Windows cannot rename over an existing file.
+            std::fs::copy(&encrypted_path, &db_path)?;
+            std::fs::remove_file(&encrypted_path)
+        })?;
+        crate::utils::restrict_file(&db_path);
+
+        let marker = encryption_marker();
+        std::fs::write(&marker, b"encrypted")?;
+        crate::utils::restrict_file(&marker);
+
+        self.db = Database::open_with_key(&db_path, &key)?;
+        self.db_key = Some(key.clone());
+        // Historical snapshots were plaintext; re-encrypt them so the
+        // passphrase protects all data at rest. Best-effort: the live
+        // database is already encrypted at this point.
+        let _ = backup::encrypt_existing(&backup_dir(), &key);
+        Ok(())
     }
 }
 
@@ -1624,6 +1866,7 @@ fn data_directory() -> PathBuf {
     if let Some(dirs) = directories::ProjectDirs::from("com", "ledger", "Ledger") {
         let dir = dirs.data_dir().to_path_buf();
         let _ = std::fs::create_dir_all(&dir);
+        crate::utils::restrict_dir(&dir);
         dir
     } else {
         PathBuf::from(".")
@@ -1634,9 +1877,22 @@ fn database_path() -> PathBuf {
     data_directory().join("ledger.db")
 }
 
+fn backup_dir() -> PathBuf {
+    data_directory().join("backups")
+}
+
+fn encryption_marker() -> PathBuf {
+    data_directory().join("encrypted.marker")
+}
+
+fn export_dir() -> PathBuf {
+    data_directory().join("exports")
+}
+
 fn write_csv(name: &str, rows: &[Vec<String>]) -> std::io::Result<PathBuf> {
-    let dir = data_directory().join("exports");
+    let dir = export_dir();
     std::fs::create_dir_all(&dir)?;
+    crate::utils::restrict_dir(&dir);
     let path = dir.join(format!("{}_{}.csv", name, today()));
     let mut out = String::new();
     for row in rows {
@@ -1645,6 +1901,7 @@ fn write_csv(name: &str, rows: &[Vec<String>]) -> std::io::Result<PathBuf> {
         out.push('\n');
     }
     std::fs::write(&path, out)?;
+    crate::utils::restrict_file(&path);
     Ok(path)
 }
 

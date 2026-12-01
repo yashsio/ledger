@@ -90,6 +90,7 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
         Modal::Invoice => Some(invoice_modal(app)),
         Modal::Payments => Some(payments_modal(app)),
         Modal::Confirm { title, message, .. } => Some(confirm_modal(title, message)),
+        Modal::ConfirmRestore { path } => Some(restore_modal(path)),
     }
 }
 
@@ -940,6 +941,44 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
 // ---------------------------------------------------------------------------
 // Confirm delete
 // ---------------------------------------------------------------------------
+
+fn restore_modal(path: &std::path::Path) -> Element<'static, Message> {
+    let body = column![
+        text(
+            "This replaces all current data with the selected backup. \
+             A snapshot of the current database is saved first."
+                .to_string()
+        )
+        .size(14)
+        .style(theme::text_muted)
+        .width(Fill),
+        Space::new().height(10),
+        text(path.display().to_string())
+            .size(12)
+            .style(theme::text_primary)
+            .width(Fill),
+    ];
+
+    let footer = row![
+        hfill(),
+        soft_btn("Cancel", Message::CloseModal),
+        crate::ui::widgets::danger_btn("Restore", Message::ConfirmRestore),
+    ]
+    .spacing(10);
+
+    overlay(
+        column![
+            header("Restore backup"),
+            Space::new().height(16),
+            body,
+            Space::new().height(22),
+            footer
+        ]
+        .into(),
+        Length::Fixed(520.0),
+        Length::Shrink,
+    )
+}
 
 fn confirm_modal(title: &str, message: &str) -> Element<'static, Message> {
     let body = text(message.to_string())

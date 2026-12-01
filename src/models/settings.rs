@@ -1,6 +1,7 @@
 use rust_decimal::Decimal;
+use serde::Serialize;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Settings {
     pub company_name: String,
     pub company_address: String,

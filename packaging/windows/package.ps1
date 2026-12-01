@@ -58,6 +58,23 @@ if (Test-Path "$zip.sha256") { Remove-Item -Force "$zip.sha256" }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 Copy-Item $exe (Join-Path $stage "ledger.exe")
+
+if ($env:WINDOWS_CERTIFICATE_PFX) {
+    $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if (-not $signtool) { throw "signtool.exe was not found; install the Windows SDK" }
+    $pfx = Join-Path ([IO.Path]::GetTempPath()) "ledger-signing.pfx"
+    [IO.File]::WriteAllBytes(
+        $pfx,
+        [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_PFX)
+    )
+    & $signtool.Source sign /f $pfx `
+        /p $env:WINDOWS_CERTIFICATE_PASSWORD `
+        /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 `
+        (Join-Path $stage "ledger.exe")
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+    Remove-Item -Force $pfx
+}
+
 Copy-Item "README.md" (Join-Path $stage "README.md")
 Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
 if (Test-Path "packaging\ledger.ico") {

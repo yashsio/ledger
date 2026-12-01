@@ -58,7 +58,7 @@
           version = "0.2.0";
           src = src;
           cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper pkgs.librsvg ];
+          nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper pkgs.librsvg pkgs.perl ];
           buildInputs = guiLibs;
           postInstall = ''
             mkdir -p $out/share/applications \
@@ -97,6 +97,7 @@
           '';
           nativeBuildInputs = [
             pkgs.pkg-config
+            pkgs.perl
             pkgs.pkgsCross.mingwW64.buildPackages.gcc
             pkgs.pkgsCross.mingwW64.buildPackages.binutils
           ];
@@ -110,6 +111,7 @@
           ] ++ guiLibs;
 
           nativeBuildInputs = [
+            pkgs.perl
             pkgs.pkgsCross.mingwW64.buildPackages.gcc
             pkgs.pkgsCross.mingwW64.buildPackages.binutils
             pkgs.zip

@@ -188,6 +188,114 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .spacing(10)
     .width(Fill);
 
+    let data_safety = column![
+        text("Data safety".to_string())
+            .size(15)
+            .style(theme::text_primary),
+        text(
+            "A snapshot is taken automatically once a day. Backups and exports stay on this device."
+                .to_string()
+        )
+        .size(12)
+        .style(theme::text_muted),
+        vspace(14),
+        row![
+            primary_btn("Back up now", Message::BackupNow),
+            soft_btn("Restore backup…", Message::PickRestore),
+            soft_btn("Export JSON", Message::ExportJson),
+        ]
+        .spacing(10),
+        vspace(6),
+        text(format!("{} backup(s) kept", app.backups.len()))
+            .size(12)
+            .style(theme::text_muted),
+        {
+            let mut list = column![].spacing(3);
+            for entry in app.audit.iter().take(5) {
+                list = list.push(
+                    text(format!(
+                        "{} · {} {} {}",
+                        entry.created_at, entry.action, entry.entity, entry.details
+                    ))
+                    .size(11)
+                    .style(theme::text_muted),
+                );
+            }
+            list
+        },
+    ]
+    .spacing(6)
+    .width(Fill);
+
+    let security = if app.db_key.is_some() {
+        column![
+            text("Encryption".to_string())
+                .size(15)
+                .style(theme::text_primary),
+            text("This database is encrypted with SQLCipher.".to_string())
+                .size(12)
+                .style(theme::text_muted),
+            vspace(14),
+            row![
+                soft_btn("Lock now", Message::LockNow),
+                text("A backup was kept before encryption and remains on this device.".to_string())
+                    .size(12)
+                    .style(theme::text_muted),
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
+        ]
+        .spacing(6)
+        .width(Fill)
+    } else {
+        column![
+            text("Encryption".to_string())
+                .size(15)
+                .style(theme::text_primary),
+            text(
+                "Encrypt the database with a passphrase. You will need it every time Ledger starts."
+                    .to_string()
+            )
+            .size(12)
+            .style(theme::text_muted),
+            vspace(10),
+            row![
+                field(
+                    "Passphrase",
+                    text_input("At least 8 characters", &app.encrypt_passphrase)
+                        .on_input(Message::EncryptPassphrase)
+                        .secure(true)
+                        .padding([9, 12])
+                        .width(Fill)
+                        .style(theme::text_input)
+                        .into(),
+                ),
+                field(
+                    "Confirm passphrase",
+                    text_input("Repeat passphrase", &app.encrypt_confirm)
+                        .on_input(Message::EncryptConfirm)
+                        .secure(true)
+                        .padding([9, 12])
+                        .width(Fill)
+                        .style(theme::text_input)
+                        .into(),
+                ),
+            ]
+            .spacing(14),
+            vspace(6),
+            row![
+                primary_btn("Encrypt database", Message::EnableEncryption),
+                text("There is no recovery if the passphrase is lost.".to_string())
+                    .size(12)
+                    .style(theme::text_muted),
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
+        ]
+        .spacing(6)
+        .width(Fill)
+    };
+
     super::page(
         column![
             header,
@@ -199,6 +307,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
             card(defaults),
             vspace(16),
             card(preferences),
+            vspace(16),
+            card(data_safety),
+            vspace(16),
+            card(security),
             vspace(20),
         ]
         .width(Fill),

@@ -81,7 +81,12 @@ cargo run
   crates already in `Cargo.lock`.
 - Database changes must be backward compatible: add columns/tables in
   `Database::migrate()` using `ensure_column` (or equivalent) rather than
-  recreating tables, and update `row_to_*` mappers accordingly.
+  recreating tables, and update `row_to_*` mappers accordingly. Bump
+  `SCHEMA_VERSION` when the schema changes; the app refuses to open databases
+  from a newer schema version.
+- Invoice and payment mutations must stay inside `unchecked_transaction` and
+  write an `audit_log` entry in the same transaction. Never edit or delete
+  audit rows: the table is append-only by trigger.
 - PDF changes should remain deterministic and not depend on external fonts or
   files at runtime; embedded assets belong under `assets/`.
 
