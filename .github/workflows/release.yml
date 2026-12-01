@@ -120,6 +120,24 @@ jobs:
             --version "$VERSION" \
             --target x86_64-unknown-linux-gnu
 
+      - name: Download AppImage tools
+        run: |
+          curl -fsSL -o appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ./appimagetool-x86_64.AppImage --appimage-extract
+          mv squashfs-root appimagetool
+
+      - name: Build AppImage
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          APPIMAGETOOL: ${{ github.workspace }}/appimagetool/AppRun
+        run: |
+          ./packaging/linux/appimage.sh \
+            --skip-build \
+            --version "$VERSION" \
+            --target x86_64-unknown-linux-gnu
+
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7
         with:
@@ -127,13 +145,17 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
+            dist/*.AppImage
+            dist/*.AppImage.sha256
           if-no-files-found: error
           retention-days: 7
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.AppImage
 
   windows:
     name: Windows x86_64

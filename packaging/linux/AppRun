@@ -1,0 +1,25 @@
+#!/bin/sh
+# AppRun for the Ledger AppImage.
+#
+# The AppImage runtime sets APPDIR to the mounted bundle. When the AppDir is
+# run directly, fall back to the script's own directory.
+
+set -eu
+
+HERE="${APPDIR:-}"
+if [ -z "$HERE" ]; then
+  HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+fi
+
+# Bundled GUI client libraries: libxkbcommon, Wayland, and their non-system
+# dependencies. System GPU, X11, and C libraries are left to the host.
+if [ -d "$HERE/usr/lib" ]; then
+  export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
+# Bundled keyboard data, used on systems without /usr/share/X11/xkb.
+if [ -d "$HERE/usr/share/X11/xkb" ] && [ -z "${XKB_CONFIG_ROOT:-}" ]; then
+  export XKB_CONFIG_ROOT="$HERE/usr/share/X11/xkb"
+fi
+
+exec "$HERE/usr/bin/ledger" "$@"

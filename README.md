@@ -56,12 +56,23 @@ Download the latest package for your platform from
 
 | Platform | Package |
 |----------|---------|
-| Linux x86_64 | `ledger-<version>-linux-x86_64.tar.gz` |
+| Linux x86_64 | `ledger-<version>-x86_64.AppImage` (recommended) |
+| Linux x86_64 | `ledger-<version>-linux-x86_64.tar.gz` (optional) |
 | Windows x86_64 | `ledger-<version>-windows-x86_64.zip` |
 | macOS arm64 | `ledger-<version>-macos-arm64.dmg` |
 | macOS x86_64 | `ledger-<version>-macos-x86_64.dmg` |
 
 **Linux**
+
+The AppImage is the recommended package. It bundles the application and its
+runtime libraries, so it runs on most x86_64 desktops without installation:
+
+```bash
+chmod +x ledger-<version>-x86_64.AppImage
+./ledger-<version>-x86_64.AppImage
+```
+
+Optional tarball, for users who prefer a system-wide install:
 
 ```bash
 tar xzf ledger-<version>-linux-x86_64.tar.gz
@@ -93,7 +104,8 @@ nix profile install github:yashsio/ledger
 ```
 
 The flake package wraps the binary with the required GUI libraries and keyboard
-data.
+data. The AppImage also runs with `--appimage-extract-and-run` or under
+`appimage-run`.
 
 ### Linux runtime libraries
 
@@ -107,9 +119,10 @@ install the packages for your distribution:
 | Fedora | `sudo dnf install libxkbcommon wayland` |
 | Arch | `sudo pacman -S libxkbcommon wayland` |
 
-On NixOS, use the flake or the `ledger` launcher included in the tarball. The
-prebuilt binary targets glibc 2.35 or newer; older distributions should build
-from source.
+The AppImage includes its own copy of `libxkbcommon` and `libwayland-client`, so
+it does not need them installed separately. On NixOS, use the flake or the
+AppImage. The prebuilt binary targets glibc 2.35 or newer; older distributions
+should build from source.
 
 ## Getting started
 
@@ -228,7 +241,7 @@ The release workflow builds and publishes:
 
 | Platform | Artifact |
 |----------|----------|
-| Linux x86_64 | `ledger-<version>-linux-x86_64.tar.gz` |
+| Linux x86_64 | `ledger-<version>-x86_64.AppImage` (primary) and `ledger-<version>-linux-x86_64.tar.gz` |
 | Windows x86_64 | `ledger-<version>-windows-x86_64.zip` |
 | macOS arm64 | `ledger-<version>-macos-arm64.dmg` and `.zip` |
 | macOS x86_64 | `ledger-<version>-macos-x86_64.dmg` and `.zip` |
