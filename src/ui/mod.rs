@@ -31,6 +31,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         return unlock::view(app);
     }
 
+    if app.startup_error.is_some() {
+        return startup_error_view(app);
+    }
+
     let content: Element<'_, Message> = match app.screen {
         Screen::Dashboard => dashboard::view(app),
         Screen::Invoices => invoices::view(app),
@@ -62,6 +66,36 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     stack(layers).width(Fill).height(Fill).into()
+}
+
+/// Shown instead of the app when the database could not be opened, so the
+/// user cannot keep entering data that would never be saved.
+fn startup_error_view(app: &App) -> Element<'_, Message> {
+    let message = app.startup_error.as_deref().unwrap_or_default();
+    let card = container(
+        iced::widget::column![
+            text("Ledger could not open your data")
+                .size(20)
+                .style(theme::text_danger),
+            text(message).size(14).style(theme::text_primary),
+            iced::widget::button(text("Quit").size(14))
+                .on_press(Message::Quit)
+                .padding([10, 18])
+                .style(theme::danger_button),
+        ]
+        .spacing(16),
+    )
+    .padding(28)
+    .max_width(680)
+    .style(theme::card);
+
+    container(card)
+        .width(Fill)
+        .height(Fill)
+        .align_x(iced::Center)
+        .align_y(iced::Center)
+        .style(theme::page)
+        .into()
 }
 
 fn toast_overlay(app: &App) -> Option<Element<'_, Message>> {

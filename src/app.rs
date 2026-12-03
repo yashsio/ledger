@@ -7,16 +7,19 @@ use chrono::{Datelike, Local, NaiveDate};
 use iced::{Element, Size, Subscription, Task, Theme};
 use rust_decimal::Decimal;
 
+use zeroize::Zeroizing;
+
 use crate::db::audit::AuditEntry;
 use crate::db::backup;
 use crate::db::recovery;
 use crate::db::reports::{ClientStatement, OutstandingInvoice, ProfitLossReport, RevenueByPeriod};
-use crate::db::Database;
+use crate::db::{Database, DbError};
 use crate::models::{
     Client, DiscountType, Expense, Invoice, InvoiceLine, InvoiceStatus, Item, Payment, Settings,
     CURRENCIES, EXPENSE_CATEGORIES,
 };
 use crate::pdf::{PdfExporter, PrintPdfExporter};
+use crate::utils::format_currency;
 
 // ---------------------------------------------------------------------------
 // Navigation
@@ -241,6 +244,23 @@ impl ItemForm {
             is_active: self.is_active,
         }
     }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("Item name is required".to_string());
+        }
+        let price = parse_decimal_optional(&self.unit_price)
+            .map_err(|error| format!("Unit price {error}"))?;
+        if price < Decimal::ZERO {
+            return Err("Unit price cannot be negative".to_string());
+        }
+        let tax =
+            parse_decimal_optional(&self.tax_rate).map_err(|error| format!("Tax rate {error}"))?;
+        if tax < Decimal::ZERO || tax > Decimal::from(100) {
+            return Err("Tax rate must be between 0 and 100".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -292,6 +312,19 @@ impl ExpenseForm {
             reference: self.reference.trim().to_string(),
             notes: self.notes.clone(),
         }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.description.trim().is_empty() {
+            return Err("Description is required".to_string());
+        }
+        parse_date_strict(&self.date, "Expense date")?;
+        let amount =
+            parse_decimal_strict(&self.amount).map_err(|error| format!("Amount {error}"))?;
+        if amount <= Decimal::ZERO {
+            return Err("Expense amount must be greater than zero".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -443,6 +476,63 @@ impl InvoiceEditor {
         inv.compute_totals();
         inv
     }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.number.trim().is_empty() {
+            return Err("Invoice number is required".to_string());
+        }
+        if self.client_name.trim().is_empty() {
+            return Err("Client name is required".to_string());
+        }
+        parse_date_strict(&self.invoice_date, "Invoice date")?;
+        if !self.due_date.trim().is_empty() {
+            parse_date_strict(&self.due_date, "Due date")?;
+        }
+
+        let tax =
+            parse_decimal_optional(&self.tax_rate).map_err(|error| format!("Tax rate {error}"))?;
+        if tax < Decimal::ZERO || tax > Decimal::from(100) {
+            return Err("Tax rate must be between 0 and 100".to_string());
+        }
+
+        let discount = parse_decimal_optional(&self.discount_rate)
+            .map_err(|error| format!("Discount {error}"))?;
+        if discount < Decimal::ZERO {
+            return Err("Discount cannot be negative".to_string());
+        }
+        if self.discount_type == DiscountType::Percent && discount > Decimal::from(100) {
+            return Err("Percentage discount must be between 0 and 100".to_string());
+        }
+
+        if self.lines.is_empty() {
+            return Err("Add at least one invoice line".to_string());
+        }
+
+        let mut subtotal = Decimal::ZERO;
+        for (index, line) in self.lines.iter().enumerate() {
+            let number = index + 1;
+            if line.description.trim().is_empty() {
+                return Err(format!("Line {number} needs a description"));
+            }
+            let qty = parse_decimal_strict(&line.qty)
+                .map_err(|error| format!("Line {number} quantity {error}"))?;
+            let rate = parse_decimal_strict(&line.rate)
+                .map_err(|error| format!("Line {number} rate {error}"))?;
+            if qty <= Decimal::ZERO {
+                return Err(format!("Line {number} quantity must be greater than zero"));
+            }
+            if rate < Decimal::ZERO {
+                return Err(format!("Line {number} rate cannot be negative"));
+            }
+            subtotal += qty * rate;
+        }
+
+        if self.discount_type == DiscountType::Flat && discount > subtotal {
+            return Err("Flat discount cannot exceed the subtotal".to_string());
+        }
+
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,6 +626,7 @@ pub enum Message {
     ToggleTheme,
     ToastTick,
     DismissToast,
+    Quit,
 
     // search + selection
     ClientSearch(String),
@@ -641,6 +732,8 @@ pub enum Message {
 
 pub struct App {
     pub db: Database,
+    /// Set when the on-disk database could not be opened at startup.
+    pub startup_error: Option<String>,
 
     pub screen: Screen,
     pub dark_mode: bool,
@@ -693,15 +786,15 @@ pub struct App {
 
     // encryption
     pub locked: bool,
-    pub db_key: Option<String>,
-    pub unlock_passphrase: String,
+    pub db_key: Option<Zeroizing<String>>,
+    pub unlock_passphrase: Zeroizing<String>,
     pub unlock_error: Option<String>,
-    pub encrypt_passphrase: String,
-    pub encrypt_confirm: String,
+    pub encrypt_passphrase: Zeroizing<String>,
+    pub encrypt_confirm: Zeroizing<String>,
     pub recovery_mode: bool,
-    pub recovery_input: String,
-    pub new_passphrase: String,
-    pub new_passphrase_confirm: String,
+    pub recovery_input: Zeroizing<String>,
+    pub new_passphrase: Zeroizing<String>,
+    pub new_passphrase_confirm: Zeroizing<String>,
 
     // reports range
     pub range: RangePreset,
@@ -719,20 +812,30 @@ impl App {
     pub fn new() -> Self {
         let path = database_path();
         let encrypted = Database::is_encrypted(&path);
-        if !encrypted && path.exists() {
-            // Clear a marker left behind by an interrupted or manual restore.
-            let _ = std::fs::remove_file(encryption_marker());
-        }
+        let mut startup_error = None;
         // While locked we hold an empty in-memory database so the UI never
         // touches the encrypted file without a key.
         let db = if encrypted {
             Database::open(Path::new(":memory:")).expect("failed to open temporary database")
         } else {
-            Database::open(&path).expect("failed to open ledger database")
+            match Database::open(&path) {
+                Ok(db) => db,
+                Err(error) => {
+                    startup_error = Some(format!(
+                        "Ledger could not open the database at {}.\n\n{error}\n\n\
+                         Your data file was not modified. Restore a backup from the data \
+                         folder or fix the file, then restart Ledger.",
+                        path.display()
+                    ));
+                    Database::open(Path::new(":memory:"))
+                        .expect("failed to open temporary database")
+                }
+            }
         };
         let (range_start, range_end) = range_dates(RangePreset::ThisYear);
         let mut app = Self {
             db,
+            startup_error,
             screen: Screen::Dashboard,
             dark_mode: false,
             modal: Modal::None,
@@ -771,23 +874,25 @@ impl App {
             audit: Vec::new(),
             locked: encrypted,
             db_key: None,
-            unlock_passphrase: String::new(),
+            unlock_passphrase: Zeroizing::new(String::new()),
             unlock_error: None,
-            encrypt_passphrase: String::new(),
-            encrypt_confirm: String::new(),
+            encrypt_passphrase: Zeroizing::new(String::new()),
+            encrypt_confirm: Zeroizing::new(String::new()),
             recovery_mode: false,
-            recovery_input: String::new(),
-            new_passphrase: String::new(),
-            new_passphrase_confirm: String::new(),
+            recovery_input: Zeroizing::new(String::new()),
+            new_passphrase: Zeroizing::new(String::new()),
+            new_passphrase_confirm: Zeroizing::new(String::new()),
             range: RangePreset::ThisYear,
             range_start,
             range_end,
         };
         // Keep a rolling daily snapshot so a bad edit or failed upgrade is
         // always recoverable. Failures are non-fatal.
-        if !encrypted {
+        if !encrypted && app.startup_error.is_none() {
             let _ = backup::automatic_backup(&app.db.conn, &backup_dir(), 24);
-            app.refresh();
+            if let Err(error) = app.refresh() {
+                app.toast_err(format!("Could not load data: {error}"));
+            }
         }
         app
     }
@@ -835,15 +940,17 @@ impl App {
 
     // -- data refresh -----------------------------------------------------
 
-    pub fn refresh(&mut self) {
-        self.clients = self.db.get_all_clients().unwrap_or_default();
-        self.items = self.db.get_all_items().unwrap_or_default();
-        self.expenses = self.db.get_all_expenses().unwrap_or_default();
-        self.invoices = self.db.get_all_invoices().unwrap_or_default();
-        self.payments = self.db.get_all_payments().unwrap_or_default();
-        self.settings = self.db.get_settings().unwrap_or_default();
-        self.backups = backup::backups(&backup_dir()).unwrap_or_default();
-        self.audit = self.db.recent_audit(8).unwrap_or_default();
+    pub fn refresh(&mut self) -> crate::db::Result<()> {
+        // Keep stored statuses in sync with the calendar before loading.
+        self.db.mark_overdue(&today().to_string())?;
+        self.clients = self.db.get_all_clients()?;
+        self.items = self.db.get_all_items()?;
+        self.expenses = self.db.get_all_expenses()?;
+        self.invoices = self.db.get_all_invoices()?;
+        self.payments = self.db.get_all_payments()?;
+        self.settings = self.db.get_settings()?;
+        self.backups = backup::backups(&backup_dir())?;
+        self.audit = self.db.recent_audit(8)?;
 
         let mut balances: HashMap<i64, Decimal> = HashMap::new();
         for inv in &self.invoices {
@@ -856,17 +963,30 @@ impl App {
         }
         self.client_balances = balances;
 
-        self.refresh_analytics();
+        self.refresh_analytics()
     }
 
-    pub fn refresh_analytics(&mut self) {
-        self.revenue = self.db.get_revenue_by_month(12).unwrap_or_default();
-        self.outstanding = self.db.get_outstanding_invoices().unwrap_or_default();
-        self.statements = self.db.get_client_statements().unwrap_or_default();
-        self.profit_loss = self
-            .db
-            .get_profit_loss(&self.range_start, &self.range_end)
-            .ok();
+    pub fn refresh_analytics(&mut self) -> crate::db::Result<()> {
+        self.revenue = self.db.get_revenue_by_month(12)?;
+        self.outstanding = self.db.get_outstanding_invoices()?;
+        self.statements = self.db.get_client_statements()?;
+        self.profit_loss = Some(
+            self.db
+                .get_profit_loss(&self.range_start, &self.range_end)?,
+        );
+        Ok(())
+    }
+
+    fn refresh_ui(&mut self) {
+        if let Err(error) = self.refresh() {
+            self.toast_err(format!("Could not load data: {error}"));
+        }
+    }
+
+    fn refresh_analytics_ui(&mut self) {
+        if let Err(error) = self.refresh_analytics() {
+            self.toast_err(format!("Could not load reports: {error}"));
+        }
     }
 
     // -- feedback ---------------------------------------------------------
@@ -1005,13 +1125,13 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if self.locked {
             match message {
-                Message::UnlockInput(value) => self.unlock_passphrase = value,
+                Message::UnlockInput(value) => self.unlock_passphrase = Zeroizing::new(value),
                 Message::UnlockSubmit => self.try_unlock(),
                 Message::ToggleRecoveryMode => {
                     self.recovery_mode = !self.recovery_mode;
                     self.unlock_error = None;
                 }
-                Message::RecoveryInput(value) => self.recovery_input = value,
+                Message::RecoveryInput(value) => self.recovery_input = Zeroizing::new(value),
                 Message::RecoverySubmit => self.try_recovery_unlock(),
                 _ => {}
             }
@@ -1021,10 +1141,11 @@ impl App {
             Message::Navigate(screen) => {
                 self.screen = screen;
                 if screen == Screen::Reports {
-                    self.refresh_analytics();
+                    self.refresh_analytics_ui();
                 }
             }
             Message::ToggleTheme => self.dark_mode = !self.dark_mode,
+            Message::Quit => return iced::exit(),
             Message::DismissToast => {
                 self.toast = None;
                 self.toast_ttl = 0;
@@ -1096,7 +1217,7 @@ impl App {
                         Ok(()) => {
                             self.modal = Modal::None;
                             self.toast_ok("Client saved");
-                            self.refresh();
+                            self.refresh_ui();
                         }
                         Err(e) => self.toast_err(format!("Could not save client: {}", e)),
                     }
@@ -1140,10 +1261,10 @@ impl App {
             },
             Message::ItemActive(v) => self.item_form.is_active = v,
             Message::SaveItem => {
-                let item = self.item_form.to_item();
-                if item.name.is_empty() {
-                    self.toast_err("Item name is required");
+                if let Err(message) = self.item_form.validate() {
+                    self.toast_err(message);
                 } else {
+                    let item = self.item_form.to_item();
                     let result = match item.id {
                         Some(_) => self.db.update_item(&item),
                         None => self.db.insert_item(&item).map(|_| ()),
@@ -1152,7 +1273,7 @@ impl App {
                         Ok(()) => {
                             self.modal = Modal::None;
                             self.toast_ok("Item saved");
-                            self.refresh();
+                            self.refresh_ui();
                         }
                         Err(e) => self.toast_err(format!("Could not save item: {}", e)),
                     }
@@ -1193,10 +1314,10 @@ impl App {
             },
             Message::SetExpenseCategory(v) => self.expense_form.category = v,
             Message::SaveExpense => {
-                let expense = self.expense_form.to_expense();
-                if expense.description.is_empty() {
-                    self.toast_err("Description is required");
+                if let Err(message) = self.expense_form.validate() {
+                    self.toast_err(message);
                 } else {
+                    let expense = self.expense_form.to_expense();
                     let result = match expense.id {
                         Some(_) => self.db.update_expense(&expense),
                         None => self.db.insert_expense(&expense).map(|_| ()),
@@ -1205,7 +1326,7 @@ impl App {
                         Ok(()) => {
                             self.modal = Modal::None;
                             self.toast_ok("Expense saved");
-                            self.refresh();
+                            self.refresh_ui();
                         }
                         Err(e) => self.toast_err(format!("Could not save expense: {}", e)),
                     }
@@ -1324,12 +1445,10 @@ impl App {
                 }
             }
             Message::SaveInvoice => {
-                let invoice = self.editor.to_invoice();
-                if invoice.invoice_number.is_empty() {
-                    self.toast_err("Invoice number is required");
-                } else if invoice.client_name.is_empty() {
-                    self.toast_err("Client name is required");
+                if let Err(message) = self.editor.validate() {
+                    self.toast_err(message);
                 } else {
+                    let invoice = self.editor.to_invoice();
                     let result = match invoice.id {
                         Some(_) => self.db.update_invoice(&invoice),
                         None => self.db.insert_invoice(&invoice).map(|_| ()),
@@ -1338,7 +1457,7 @@ impl App {
                         Ok(()) => {
                             self.modal = Modal::None;
                             self.toast_ok("Invoice saved");
-                            self.refresh();
+                            self.refresh_ui();
                         }
                         Err(e) => self.toast_err(format!("Could not save invoice: {}", e)),
                     }
@@ -1369,22 +1488,38 @@ impl App {
                     self.toast_err("No invoice selected");
                     return Task::none();
                 };
-                let payment = Payment {
-                    id: None,
-                    invoice_id,
-                    date: parse_date(&self.payment_form.date),
-                    amount: parse_dec(&self.payment_form.amount),
-                    method: self.payment_form.method.clone(),
-                    reference: self.payment_form.reference.trim().to_string(),
-                    notes: self.payment_form.notes.clone(),
-                };
-                if payment.amount <= Decimal::ZERO {
-                    self.toast_err("Payment amount must be greater than zero");
-                } else {
-                    match self.db.insert_payment(&payment) {
+                let payment = (|| -> Result<Payment, String> {
+                    let amount = parse_decimal_strict(&self.payment_form.amount)
+                        .map_err(|error| format!("Amount {error}"))?;
+                    if amount <= Decimal::ZERO {
+                        return Err("Payment amount must be greater than zero".to_string());
+                    }
+                    let date = parse_date_strict(&self.payment_form.date, "Payment date")?;
+                    if let Some(invoice) = self.invoices.iter().find(|i| i.id == Some(invoice_id)) {
+                        let due = invoice.balance_due();
+                        if amount > due {
+                            return Err(format!(
+                                "Payment exceeds the remaining balance of {}",
+                                format_currency(due, &invoice.currency)
+                            ));
+                        }
+                    }
+                    Ok(Payment {
+                        id: None,
+                        invoice_id,
+                        date,
+                        amount,
+                        method: self.payment_form.method.clone(),
+                        reference: self.payment_form.reference.trim().to_string(),
+                        notes: self.payment_form.notes.clone(),
+                    })
+                })();
+
+                match payment {
+                    Ok(payment) => match self.db.insert_payment(&payment) {
                         Ok(_) => {
                             self.toast_ok("Payment recorded");
-                            self.refresh();
+                            self.refresh_ui();
                             self.modal_payments = self
                                 .db
                                 .get_payments_for_invoice(invoice_id)
@@ -1398,7 +1533,8 @@ impl App {
                             self.payment_form = PaymentForm::new_default(due);
                         }
                         Err(e) => self.toast_err(format!("Could not record payment: {}", e)),
-                    }
+                    },
+                    Err(message) => self.toast_err(message),
                 }
             }
             Message::AskDeletePayment(id) => {
@@ -1435,7 +1571,7 @@ impl App {
                         self.toast_ok("Deleted");
                         // keep the payments modal open if we deleted a payment from it
                         let keep_payments = self.payment_invoice;
-                        self.refresh();
+                        self.refresh_ui();
                         if let Some(inv_id) = keep_payments {
                             self.modal_payments =
                                 self.db.get_payments_for_invoice(inv_id).unwrap_or_default();
@@ -1462,17 +1598,17 @@ impl App {
                     self.range_start = start;
                     self.range_end = end;
                 }
-                self.refresh_analytics();
+                self.refresh_analytics_ui();
             }
             Message::SetReportStart(v) => {
                 self.range_start = v;
                 self.range = RangePreset::Custom;
-                self.refresh_analytics();
+                self.refresh_analytics_ui();
             }
             Message::SetReportEnd(v) => {
                 self.range_end = v;
                 self.range = RangePreset::Custom;
-                self.refresh_analytics();
+                self.refresh_analytics_ui();
             }
             Message::ExportProfitLossCsv => {
                 let mut rows = Vec::new();
@@ -1553,7 +1689,14 @@ impl App {
                     SettingsField::CompanyTaxId => s.company_tax_id = v,
                     SettingsField::CompanyLogoPath => s.company_logo_path = v,
                     SettingsField::TaxName => s.default_tax_name = v,
-                    SettingsField::TaxRate => s.default_tax_rate = parse_dec(&v),
+                    SettingsField::TaxRate => match parse_decimal_optional(&v) {
+                        Ok(rate) if rate >= Decimal::ZERO && rate <= Decimal::from(100) => {
+                            s.default_tax_rate = rate
+                        }
+                        // Keep the last valid rate instead of silently saving 0
+                        // for a typo.
+                        _ => return Task::none(),
+                    },
                     SettingsField::BankName => s.bank_name = v,
                     SettingsField::BankAccountName => s.bank_account_name = v,
                     SettingsField::BankAccountNumber => s.bank_account_number = v,
@@ -1599,7 +1742,7 @@ impl App {
                 match backup::create_backup(&self.db.conn, &backup_dir(), "manual") {
                     Ok(path) => {
                         self.toast_ok(format!("Backup created: {}", path.display()));
-                        self.refresh();
+                        self.refresh_ui();
                     }
                     Err(e) => self.toast_err(format!("Backup failed: {}", e)),
                 }
@@ -1609,7 +1752,8 @@ impl App {
                     .add_filter("Ledger database", &["db"])
                     .pick_file()
                 {
-                    match backup::validate_database(&path, self.db_key.as_deref()) {
+                    let key = self.db_key.as_ref().map(|key| key.as_str());
+                    match backup::validate_database(&path, key) {
                         Ok(()) => self.modal = Modal::ConfirmRestore { path },
                         Err(e) => self.toast_err(format!("Cannot restore that file: {}", e)),
                     }
@@ -1625,7 +1769,7 @@ impl App {
                 };
                 match self.restore_database(&path) {
                     Ok(()) => {
-                        self.refresh();
+                        self.refresh_ui();
                         self.toast_ok("Database restored");
                     }
                     Err(e) => self.toast_err(format!("Restore failed: {}", e)),
@@ -1640,10 +1784,10 @@ impl App {
             }
 
             // encryption --------------------------------------------------------
-            Message::UnlockInput(v) => self.unlock_passphrase = v,
+            Message::UnlockInput(v) => self.unlock_passphrase = Zeroizing::new(v),
             Message::UnlockSubmit => {}
             Message::ToggleRecoveryMode => {}
-            Message::RecoveryInput(v) => self.recovery_input = v,
+            Message::RecoveryInput(v) => self.recovery_input = Zeroizing::new(v),
             Message::RecoverySubmit => {}
             Message::CopyRecoveryKey => {
                 if let Modal::RecoveryKey { key } = &self.modal {
@@ -1654,8 +1798,8 @@ impl App {
                 self.lock_now();
                 self.toast_ok("Database locked");
             }
-            Message::EncryptPassphrase(v) => self.encrypt_passphrase = v,
-            Message::EncryptConfirm(v) => self.encrypt_confirm = v,
+            Message::EncryptPassphrase(v) => self.encrypt_passphrase = Zeroizing::new(v),
+            Message::EncryptConfirm(v) => self.encrypt_confirm = Zeroizing::new(v),
             Message::EnableEncryption => {
                 if self.encrypt_passphrase.len() < 8 {
                     self.toast_err("Use a passphrase of at least 8 characters");
@@ -1663,17 +1807,22 @@ impl App {
                     self.toast_err("Passphrases do not match");
                 } else {
                     match self.enable_encryption() {
-                        Ok(()) => {
-                            self.encrypt_passphrase.clear();
-                            self.encrypt_confirm.clear();
+                        Ok(None) => {
+                            self.encrypt_passphrase = Zeroizing::new(String::new());
+                            self.encrypt_confirm = Zeroizing::new(String::new());
                             self.toast_ok("Database encrypted");
+                        }
+                        Ok(Some(warning)) => {
+                            self.encrypt_passphrase = Zeroizing::new(String::new());
+                            self.encrypt_confirm = Zeroizing::new(String::new());
+                            self.toast_err(format!("Database encrypted. {warning}"));
                         }
                         Err(e) => self.toast_err(format!("Encryption failed: {}", e)),
                     }
                 }
             }
-            Message::ChangePassphrase(v) => self.new_passphrase = v,
-            Message::ChangePassphraseConfirm(v) => self.new_passphrase_confirm = v,
+            Message::ChangePassphrase(v) => self.new_passphrase = Zeroizing::new(v),
+            Message::ChangePassphraseConfirm(v) => self.new_passphrase_confirm = Zeroizing::new(v),
             Message::SaveNewPassphrase => {
                 if self.new_passphrase.len() < 8 {
                     self.toast_err("Use a passphrase of at least 8 characters");
@@ -1681,10 +1830,15 @@ impl App {
                     self.toast_err("Passphrases do not match");
                 } else {
                     match self.change_passphrase() {
-                        Ok(()) => {
-                            self.new_passphrase.clear();
-                            self.new_passphrase_confirm.clear();
+                        Ok(None) => {
+                            self.new_passphrase = Zeroizing::new(String::new());
+                            self.new_passphrase_confirm = Zeroizing::new(String::new());
                             self.toast_ok("Passphrase changed");
+                        }
+                        Ok(Some(warning)) => {
+                            self.new_passphrase = Zeroizing::new(String::new());
+                            self.new_passphrase_confirm = Zeroizing::new(String::new());
+                            self.toast_err(format!("Passphrase changed. {warning}"));
                         }
                         Err(e) => self.toast_err(format!("Could not change passphrase: {}", e)),
                     }
@@ -1702,27 +1856,108 @@ impl App {
     /// Replace the live database with a validated backup, keeping a snapshot
     /// of the current data first so a restore can itself be undone.
     fn restore_database(&mut self, source: &Path) -> crate::db::Result<()> {
+        let db_path = database_path();
+        if same_path(source, &db_path) {
+            return Err(DbError::Parse(
+                "That is the live database. Choose a backup file instead.".to_string(),
+            ));
+        }
+
+        // A database with a write-ahead log cannot be copied safely on its
+        // own: the newest committed pages may still live in the sidecar.
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{}", source.display(), suffix));
+            if sidecar.exists() {
+                return Err(DbError::Parse(
+                    "That database has a write-ahead log. Choose a backup file instead."
+                        .to_string(),
+                ));
+            }
+        }
+
+        let key = self.db_key.clone();
+        let key_str = key.as_ref().map(|key| key.as_str());
+        // Refuse anything that is not a healthy Ledger database before the
+        // live file is touched. The read-only validation does not modify the
+        // chosen file.
+        backup::validate_database(source, key_str)?;
+
+        // Keep a snapshot of the current data so a restore can be undone even
+        // if the selected file turns out to be unusable at open time. The old
+        // file is also retained during the swap below.
         let _ = backup::create_backup(&self.db.conn, &backup_dir(), "pre-restore");
 
+        // Stage inside the data directory instead of consuming the user's
+        // chosen backup file.
+        let staged = db_path.with_extension("db.restore");
+        let _ = std::fs::remove_file(&staged);
+        if let Err(error) = std::fs::copy(source, &staged) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error.into());
+        }
+        crate::utils::restrict_file(&staged);
+
+        self.swap_database_file(&staged, key_str)
+    }
+
+    /// Swap `source` into the live database path, rolling back to the original
+    /// file if the replacement cannot be opened.
+    fn swap_database_file(&mut self, source: &Path, key: Option<&str>) -> crate::db::Result<()> {
         let db_path = database_path();
-        // Swap in a throwaway connection so the live file handle is released
-        // before it is overwritten (required on Windows).
+        if same_path(source, &db_path) {
+            return Err(DbError::Parse(
+                "Refusing to replace the live database with itself".to_string(),
+            ));
+        }
+        backup::validate_database(source, key)?;
+
+        // Flush and release the live connection before touching the file.
+        let _ = self
+            .db
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         let placeholder = Database::open(Path::new(":memory:"))?;
         let old = std::mem::replace(&mut self.db, placeholder);
         drop(old);
+        remove_sidecars(&db_path);
 
-        // Stale WAL/SHM frames would otherwise be replayed over the restored
-        // database.
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = PathBuf::from(format!("{}{}", db_path.display(), suffix));
-            let _ = std::fs::remove_file(sidecar);
+        // Keep the original aside until the replacement has been opened
+        // successfully.
+        let previous = db_path.with_extension("db.previous");
+        let _ = std::fs::remove_file(&previous);
+        if let Err(error) = move_file(&db_path, &previous) {
+            let _ = self.reopen(&db_path, key);
+            return Err(error.into());
         }
 
-        std::fs::copy(source, &db_path)?;
+        if let Err(error) = move_file(source, &db_path) {
+            let _ = move_file(&previous, &db_path);
+            let _ = self.reopen(&db_path, key);
+            return Err(error.into());
+        }
         crate::utils::restrict_file(&db_path);
-        self.db = match self.db_key.as_deref() {
-            Some(key) => Database::open_with_key(&db_path, key)?,
-            None => Database::open(&db_path)?,
+
+        match self.reopen(&db_path, key) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&previous);
+                Ok(())
+            }
+            Err(error) => {
+                // The replacement could not be opened: discard any sidecars it
+                // created, then put the original back.
+                let _ = std::fs::remove_file(&db_path);
+                remove_sidecars(&db_path);
+                let _ = move_file(&previous, &db_path);
+                let _ = self.reopen(&db_path, key);
+                Err(error)
+            }
+        }
+    }
+
+    fn reopen(&mut self, path: &Path, key: Option<&str>) -> crate::db::Result<()> {
+        self.db = match key {
+            Some(key) => Database::open_with_key(path, key)?,
+            None => Database::open(path)?,
         };
         Ok(())
     }
@@ -1730,19 +1965,22 @@ impl App {
     /// Unlock the encrypted database with the entered passphrase.
     fn try_unlock(&mut self) {
         let path = database_path();
-        match Database::open_with_key(&path, &self.unlock_passphrase) {
+        match Database::open_with_key(&path, self.unlock_passphrase.as_str()) {
             Ok(db) => {
                 self.db = db;
                 self.locked = false;
                 self.unlock_error = None;
                 self.recovery_mode = false;
-                self.db_key = Some(std::mem::take(&mut self.unlock_passphrase));
+                self.db_key = Some(std::mem::replace(
+                    &mut self.unlock_passphrase,
+                    Zeroizing::new(String::new()),
+                ));
                 let _ = backup::automatic_backup(&self.db.conn, &backup_dir(), 24);
-                self.refresh();
+                self.refresh_ui();
                 self.toast_ok("Database unlocked");
             }
             Err(_) => {
-                self.unlock_passphrase.clear();
+                self.unlock_passphrase = Zeroizing::new(String::new());
                 self.unlock_error = Some("Incorrect passphrase".to_string());
             }
         }
@@ -1750,28 +1988,28 @@ impl App {
 
     /// Unlock with a recovery key by unwrapping the stored passphrase.
     fn try_recovery_unlock(&mut self) {
-        match recovery::unwrap(&recovery_path(), &self.recovery_input) {
+        match recovery::unwrap(&recovery_path(), self.recovery_input.as_str()) {
             Ok(passphrase) => match Database::open_with_key(&database_path(), &passphrase) {
                 Ok(db) => {
                     self.db = db;
                     self.locked = false;
                     self.unlock_error = None;
-                    self.db_key = Some(passphrase);
-                    self.recovery_input.clear();
+                    self.db_key = Some(Zeroizing::new(passphrase));
+                    self.recovery_input = Zeroizing::new(String::new());
                     self.recovery_mode = false;
                     self.screen = Screen::Settings;
                     let _ = backup::automatic_backup(&self.db.conn, &backup_dir(), 24);
-                    self.refresh();
+                    self.refresh_ui();
                     self.toast_ok("Unlocked with recovery key. Set a new passphrase.");
                 }
                 Err(_) => {
-                    self.recovery_input.clear();
+                    self.recovery_input = Zeroizing::new(String::new());
                     self.unlock_error =
                         Some("Recovery key does not match this database".to_string());
                 }
             },
             Err(_) => {
-                self.recovery_input.clear();
+                self.recovery_input = Zeroizing::new(String::new());
                 self.unlock_error =
                     Some("Invalid recovery key or missing recovery file".to_string());
             }
@@ -1780,76 +2018,89 @@ impl App {
 
     /// Replace the live database with an encrypted copy and reopen it.
     fn install_encrypted(&mut self, source: &Path, key: &str) -> crate::db::Result<()> {
-        let db_path = database_path();
-        // Release the live file handle before overwriting it (required on
-        // Windows).
-        let placeholder = Database::open(Path::new(":memory:"))?;
-        let old = std::mem::replace(&mut self.db, placeholder);
-        drop(old);
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = PathBuf::from(format!("{}{}", db_path.display(), suffix));
-            let _ = std::fs::remove_file(sidecar);
-        }
-        std::fs::rename(source, &db_path).or_else(|_| {
-            // Windows cannot rename over an existing file.
-            std::fs::copy(source, &db_path)?;
-            std::fs::remove_file(source)
-        })?;
-        crate::utils::restrict_file(&db_path);
-        self.db = Database::open_with_key(&db_path, key)?;
-        Ok(())
+        self.swap_database_file(source, Some(key))
     }
 
     /// Drop the open connection and clear cached data from memory.
     fn lock_now(&mut self) {
         let placeholder = Database::open(Path::new(":memory:")).expect("temporary database");
         self.db = placeholder;
+        // Dropping `db_key` zeroizes the passphrase.
         self.db_key = None;
         self.locked = true;
-        self.unlock_passphrase.clear();
+        self.unlock_passphrase = Zeroizing::new(String::new());
+        self.encrypt_passphrase = Zeroizing::new(String::new());
+        self.encrypt_confirm = Zeroizing::new(String::new());
+        self.new_passphrase = Zeroizing::new(String::new());
+        self.new_passphrase_confirm = Zeroizing::new(String::new());
         self.unlock_error = None;
         self.modal = Modal::None;
-        self.refresh();
+        self.refresh_ui();
     }
 
     /// Convert the plaintext database to a SQLCipher-encrypted one in place.
-    fn enable_encryption(&mut self) -> crate::db::Result<()> {
+    ///
+    /// Returns a warning when historical snapshots could not be re-encrypted,
+    /// so the caller can tell the user that plaintext data may remain.
+    fn enable_encryption(&mut self) -> crate::db::Result<Option<String>> {
         if self.db_key.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let key = self.encrypt_passphrase.clone();
         let db_path = database_path();
         let encrypted_path = db_path.with_extension("db.enc");
+        let pending_recovery = recovery_path().with_extension("pending");
 
         // Keep a plaintext snapshot of the pre-encryption state, then verify
         // the encrypted copy opens before replacing the live database.
         let _ = backup::create_backup(&self.db.conn, &backup_dir(), "pre-encrypt");
-        self.db.export_encrypted(&encrypted_path, &key)?;
-        drop(Database::open_with_key(&encrypted_path, &key)?);
+        if let Err(error) = self.db.export_encrypted(&encrypted_path, key.as_str()) {
+            let _ = std::fs::remove_file(&encrypted_path);
+            return Err(error);
+        }
+        if let Err(error) = backup::validate_database(&encrypted_path, Some(key.as_str())) {
+            let _ = std::fs::remove_file(&encrypted_path);
+            return Err(error);
+        }
 
         // Prepare the recovery key before the swap so a failure here leaves
         // the plaintext database usable.
         let recovery_key = recovery::generate();
-        recovery::wrap(&recovery_path(), &key, &recovery_key)?;
+        if let Err(error) = recovery::wrap(&pending_recovery, key.as_str(), &recovery_key) {
+            let _ = std::fs::remove_file(&encrypted_path);
+            return Err(error);
+        }
 
-        self.install_encrypted(&encrypted_path, &key)?;
+        if let Err(error) = self.install_encrypted(&encrypted_path, key.as_str()) {
+            let _ = std::fs::remove_file(&pending_recovery);
+            let _ = std::fs::remove_file(&encrypted_path);
+            return Err(error);
+        }
         self.db_key = Some(key.clone());
-
-        let marker = encryption_marker();
-        let _ = std::fs::write(&marker, b"encrypted");
-        crate::utils::restrict_file(&marker);
+        let mut warnings = Vec::new();
+        if let Err(error) = publish_recovery(&pending_recovery, key.as_str(), &recovery_key) {
+            warnings.push(format!(
+                "The recovery file could not be updated ({error}); keep your passphrase safe."
+            ));
+        }
 
         // Historical snapshots were plaintext; re-encrypt them so the
-        // passphrase protects all data at rest. Best-effort: the live
-        // database is already encrypted at this point.
-        let _ = backup::encrypt_existing(&backup_dir(), &key);
+        // passphrase protects all data at rest.
+        match backup::encrypt_existing(&backup_dir(), key.as_str()) {
+            Ok(report) if report.failed.is_empty() => {}
+            Ok(report) => warnings.push(format!(
+                "{} old backup(s) could not be re-encrypted and remain readable.",
+                report.failed.len()
+            )),
+            Err(error) => warnings.push(format!("Old backups could not be re-encrypted: {error}")),
+        }
         self.modal = Modal::RecoveryKey { key: recovery_key };
-        Ok(())
+        Ok((!warnings.is_empty()).then(|| warnings.join(" ")))
     }
 
     /// Re-encrypt the database with a new passphrase and rotate the recovery
     /// key, because the old recovery file wrapped the old passphrase.
-    fn change_passphrase(&mut self) -> crate::db::Result<()> {
+    fn change_passphrase(&mut self) -> crate::db::Result<Option<String>> {
         let old_key = self
             .db_key
             .clone()
@@ -1857,19 +2108,49 @@ impl App {
         let new_key = self.new_passphrase.clone();
         let db_path = database_path();
         let temp = db_path.with_extension("db.rekey");
+        let pending_recovery = recovery_path().with_extension("pending");
 
-        self.db.export_encrypted(&temp, &new_key)?;
-        drop(Database::open_with_key(&temp, &new_key)?);
-        self.install_encrypted(&temp, &new_key)?;
+        if let Err(error) = self.db.export_encrypted(&temp, new_key.as_str()) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        if let Err(error) = backup::validate_database(&temp, Some(new_key.as_str())) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+
+        // Prepare the new recovery file before touching the live database.
+        let recovery_key = recovery::generate();
+        if let Err(error) = recovery::wrap(&pending_recovery, new_key.as_str(), &recovery_key) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+
+        if let Err(error) = self.install_encrypted(&temp, new_key.as_str()) {
+            let _ = std::fs::remove_file(&pending_recovery);
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
         self.db_key = Some(new_key.clone());
+        let mut warnings = Vec::new();
+        if let Err(error) = publish_recovery(&pending_recovery, new_key.as_str(), &recovery_key) {
+            warnings.push(format!(
+                "The recovery file could not be updated ({error}); keep your passphrase safe."
+            ));
+        }
 
         // Older encrypted snapshots still use the previous passphrase.
-        let _ = backup::rekey_existing(&backup_dir(), Some(&old_key), &new_key);
+        match backup::rekey_existing(&backup_dir(), Some(old_key.as_str()), new_key.as_str()) {
+            Ok(report) if report.failed.is_empty() => {}
+            Ok(report) => warnings.push(format!(
+                "{} old backup(s) still use the previous passphrase.",
+                report.failed.len()
+            )),
+            Err(error) => warnings.push(format!("Old backups could not be re-encrypted: {error}")),
+        }
 
-        let recovery_key = recovery::generate();
-        recovery::wrap(&recovery_path(), &new_key, &recovery_key)?;
         self.modal = Modal::RecoveryKey { key: recovery_key };
-        Ok(())
+        Ok((!warnings.is_empty()).then(|| warnings.join(" ")))
     }
 
     /// Rotate the recovery key without changing the database passphrase.
@@ -1879,7 +2160,7 @@ impl App {
             .clone()
             .ok_or_else(|| crate::db::DbError::Crypto("database is not encrypted".to_string()))?;
         let recovery_key = recovery::generate();
-        recovery::wrap(&recovery_path(), &passphrase, &recovery_key)?;
+        recovery::wrap(&recovery_path(), passphrase.as_str(), &recovery_key)?;
         self.modal = Modal::RecoveryKey { key: recovery_key };
         Ok(())
     }
@@ -1895,6 +2176,56 @@ pub fn today() -> NaiveDate {
 
 pub fn parse_dec(s: &str) -> Decimal {
     Decimal::from_str(s.trim()).unwrap_or_default()
+}
+
+/// Parse a required decimal, rejecting empty or malformed input instead of
+/// silently turning a typo into zero.
+fn parse_decimal_strict(value: &str) -> Result<Decimal, String> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Err("is required".to_string());
+    }
+    Decimal::from_str(text).map_err(|_| format!("'{text}' is not a valid number"))
+}
+
+/// Parse an optional decimal; empty input means zero, but malformed input is
+/// still rejected.
+fn parse_decimal_optional(value: &str) -> Result<Decimal, String> {
+    let text = value.trim();
+    if text.is_empty() {
+        Ok(Decimal::ZERO)
+    } else {
+        Decimal::from_str(text).map_err(|_| format!("'{text}' is not a valid number"))
+    }
+}
+
+fn parse_date_strict(value: &str, field: &str) -> Result<NaiveDate, String> {
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .map_err(|_| format!("{field} must be a valid date (YYYY-MM-DD)"))
+}
+
+/// True when two paths refer to the same file on disk.
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Move a file, falling back to copy + remove across filesystems.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to).or_else(|_| {
+        std::fs::copy(from, to)?;
+        std::fs::remove_file(from)
+    })
+}
+
+/// Remove SQLite's write-ahead log and shared-memory sidecars for `path`.
+fn remove_sidecars(path: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{}", path.display(), suffix));
+        let _ = std::fs::remove_file(sidecar);
+    }
 }
 
 pub fn parse_date(s: &str) -> NaiveDate {
@@ -2020,8 +2351,29 @@ fn backup_dir() -> PathBuf {
     data_directory().join("backups")
 }
 
-fn encryption_marker() -> PathBuf {
-    data_directory().join("encrypted.marker")
+/// Atomically publish a prepared recovery file over the live one.
+fn commit_recovery(pending: &Path) -> crate::db::Result<()> {
+    let target = recovery_path();
+    if std::fs::rename(pending, &target).is_err() {
+        // Windows cannot rename over an existing file. Removing the target
+        // first keeps the new file intact; `publish_recovery` rewrites it if
+        // the second rename also fails.
+        let _ = std::fs::remove_file(&target);
+        std::fs::rename(pending, &target)?;
+    }
+    crate::utils::restrict_file(&target);
+    Ok(())
+}
+
+/// Publish a prepared recovery file, falling back to writing it directly if
+/// the rename cannot be completed.
+fn publish_recovery(pending: &Path, passphrase: &str, recovery_key: &str) -> crate::db::Result<()> {
+    if commit_recovery(pending).is_ok() {
+        return Ok(());
+    }
+    recovery::wrap(&recovery_path(), passphrase, recovery_key)?;
+    let _ = std::fs::remove_file(pending);
+    Ok(())
 }
 
 fn recovery_path() -> PathBuf {
@@ -2043,16 +2395,29 @@ fn write_csv(name: &str, rows: &[Vec<String>]) -> std::io::Result<PathBuf> {
         out.push_str(&cells.join(","));
         out.push('\n');
     }
-    std::fs::write(&path, out)?;
-    crate::utils::restrict_file(&path);
+    crate::utils::write_private_file_atomic(&path, out.as_bytes())?;
     Ok(path)
 }
 
 fn csv_escape(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\n') {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    // Neutralise spreadsheet formula injection: a cell beginning with one of
+    // these characters is treated as a formula by Excel/LibreOffice/Sheets.
+    // Real numbers are left alone, otherwise a negative total would become
+    // text and stop summing correctly after import.
+    let mut text = value.to_string();
+    let numeric = Decimal::from_str(text.trim()).is_ok();
+    if !numeric
+        && matches!(
+            text.chars().next(),
+            Some('=') | Some('+') | Some('-') | Some('@') | Some('\t') | Some('\r')
+        )
+    {
+        text.insert(0, '\'');
+    }
+    if text.contains(',') || text.contains('"') || text.contains('\n') || text.contains('\r') {
+        format!("\"{}\"", text.replace('"', "\"\""))
     } else {
-        value.to_string()
+        text
     }
 }
 
@@ -2108,9 +2473,70 @@ mod tests {
     }
 
     #[test]
+    fn same_path_detects_equivalent_names() {
+        let dir = std::env::temp_dir().join(format!("ledger-same-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ledger.db");
+        std::fs::write(&file, b"x").unwrap();
+
+        assert!(same_path(&file, &dir.join(".").join("ledger.db")));
+        assert!(!same_path(&file, &dir.join("other.db")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn csv_escape_handles_commas_and_quotes() {
         assert_eq!(csv_escape("a,b"), "\"a,b\"");
         assert_eq!(csv_escape("he said \"hi\""), "\"he said \"\"hi\"\"\"");
         assert_eq!(csv_escape("plain"), "plain");
+    }
+
+    #[test]
+    fn csv_escape_neutralises_formulas() {
+        assert_eq!(csv_escape("=1+1"), "'=1+1");
+        assert_eq!(csv_escape("+cmd"), "'+cmd");
+        assert_eq!(csv_escape("-cmd"), "'-cmd");
+        assert_eq!(csv_escape("@cmd"), "'@cmd");
+        assert_eq!(csv_escape("=SUM(A1,A2)"), "\"'=SUM(A1,A2)\"");
+        // Negative and positive numbers must keep working as numbers.
+        assert_eq!(csv_escape("-123.45"), "-123.45");
+        assert_eq!(csv_escape("+5"), "+5");
+    }
+
+    #[test]
+    fn strict_decimal_parsing_rejects_typos() {
+        assert_eq!(
+            parse_decimal_strict("12.50").unwrap(),
+            Decimal::new(1250, 2)
+        );
+        assert!(parse_decimal_strict("").is_err());
+        assert!(parse_decimal_strict("12x").is_err());
+        assert_eq!(parse_decimal_optional("").unwrap(), Decimal::ZERO);
+        assert!(parse_decimal_optional("12x").is_err());
+    }
+
+    #[test]
+    fn invoice_validation_rejects_bad_input() {
+        let settings = Settings::default();
+        let mut editor = InvoiceEditor::new("INV-009".to_string(), &settings);
+        editor.client_name = "Acme".to_string();
+        editor.invoice_date = "not-a-date".to_string();
+        assert!(editor.validate().is_err());
+
+        editor.invoice_date = today().to_string();
+        assert!(editor.validate().is_err()); // no lines yet
+
+        editor.lines.push(LineEdit {
+            description: "Consulting".to_string(),
+            qty: "2".to_string(),
+            rate: "100".to_string(),
+            ..Default::default()
+        });
+        assert!(editor.validate().is_ok());
+
+        editor.lines[0].qty = "0".to_string();
+        assert!(editor.validate().is_err());
     }
 }
