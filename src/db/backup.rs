@@ -95,18 +95,25 @@ pub fn automatic_backup(
     create_backup(conn, dir, "auto").map(Some)
 }
 
+/// Result of re-encrypting a directory of snapshots.
+#[derive(Debug, Default)]
+pub struct RekeyReport {
+    pub rewritten: usize,
+    /// Snapshots that could not be rewritten, with the reason.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
 /// Re-encrypt every plaintext snapshot in `dir` with `key`, so enabling
-/// encryption does not leave readable history behind. Returns how many files
-/// were rewritten.
-pub fn encrypt_existing(dir: &Path, key: &str) -> Result<usize> {
+/// encryption does not leave readable history behind.
+pub fn encrypt_existing(dir: &Path, key: &str) -> Result<RekeyReport> {
     rekey_existing(dir, None, key)
 }
 
 /// Rewrite snapshots from `old_key` (or plaintext when `None`) to `new_key`.
 /// Files that cannot be opened are left untouched so one bad snapshot does not
-/// block the rest.
-pub fn rekey_existing(dir: &Path, old_key: Option<&str>, new_key: &str) -> Result<usize> {
-    let mut rewritten = 0;
+/// block the rest, but they are reported to the caller.
+pub fn rekey_existing(dir: &Path, old_key: Option<&str>, new_key: &str) -> Result<RekeyReport> {
+    let mut report = RekeyReport::default();
     for path in backups(dir)? {
         let encrypted = Database::is_encrypted(&path);
         if encrypted && old_key.is_none() {
@@ -122,8 +129,10 @@ pub fn rekey_existing(dir: &Path, old_key: Option<&str>, new_key: &str) -> Resul
             plain.export_encrypted(&temp, new_key)?;
             drop(plain);
             drop(Database::open_with_key(&temp, new_key)?);
-            std::fs::remove_file(&path)?;
+            // On Unix `rename` replaces the destination atomically. Windows
+            // refuses to overwrite, so fall back to remove + copy there.
             std::fs::rename(&temp, &path).or_else(|_| {
+                std::fs::remove_file(&path)?;
                 std::fs::copy(&temp, &path)?;
                 std::fs::remove_file(&temp)
             })?;
@@ -134,11 +143,12 @@ pub fn rekey_existing(dir: &Path, old_key: Option<&str>, new_key: &str) -> Resul
             }
             Ok(())
         })();
-        if outcome.is_ok() {
-            rewritten += 1;
+        match outcome {
+            Ok(()) => report.rewritten += 1,
+            Err(error) => report.failed.push((path, error.to_string())),
         }
     }
-    Ok(rewritten)
+    Ok(report)
 }
 
 /// Verify that `path` is a healthy Ledger SQLite database. Pass the database
@@ -153,6 +163,13 @@ pub fn validate_database(path: &Path, key: Option<&str>) -> Result<()> {
     if status != "ok" {
         return Err(DbError::Parse(format!(
             "database integrity check failed: {status}"
+        )));
+    }
+    let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > crate::db::SCHEMA_VERSION {
+        return Err(DbError::Parse(format!(
+            "database schema v{version} is newer than this release supports (v{})",
+            crate::db::SCHEMA_VERSION
         )));
     }
     let tables: i64 = conn.query_row(
@@ -200,8 +217,7 @@ pub fn export_json(db: &Database, path: &Path) -> Result<()> {
         payments: &db.get_all_payments()?,
     };
     let json = serde_json::to_string_pretty(&export)?;
-    fs::write(path, json)?;
-    crate::utils::restrict_file(path);
+    crate::utils::write_private_file_atomic(path, json.as_bytes())?;
     Ok(())
 }
 
@@ -241,6 +257,26 @@ mod tests {
         let clients = restored.get_all_clients().unwrap();
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].name, "Acme");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_rejects_newer_schema_versions() {
+        let dir = temp_dir("newer-schema");
+        let path = dir.join("newer.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.conn
+                .execute_batch(&format!(
+                    "PRAGMA user_version = {};",
+                    crate::db::SCHEMA_VERSION + 1
+                ))
+                .unwrap();
+        }
+
+        let error = validate_database(&path, None).unwrap_err().to_string();
+        assert!(error.contains("newer"), "unexpected error: {error}");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -292,8 +328,9 @@ mod tests {
         assert!(!Database::is_encrypted(&first));
         assert!(!Database::is_encrypted(&second));
 
-        let count = encrypt_existing(&dir, "correct horse battery staple").unwrap();
-        assert_eq!(count, 2);
+        let report = encrypt_existing(&dir, "correct horse battery staple").unwrap();
+        assert_eq!(report.rewritten, 2);
+        assert!(report.failed.is_empty());
         for path in [first, second] {
             assert!(Database::is_encrypted(&path));
             let restored = Database::open_with_key(&path, "correct horse battery staple").unwrap();
@@ -322,7 +359,9 @@ mod tests {
         drop(db);
 
         assert_eq!(
-            rekey_existing(&backups_dir, Some("old-passphrase"), "new-passphrase").unwrap(),
+            rekey_existing(&backups_dir, Some("old-passphrase"), "new-passphrase")
+                .unwrap()
+                .rewritten,
             1
         );
         assert!(Database::open_with_key(&snapshot, "old-passphrase").is_err());

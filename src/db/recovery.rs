@@ -80,7 +80,15 @@ pub fn wrap(path: &Path, passphrase: &str, recovery_key: &str) -> Result<()> {
         fs::create_dir_all(parent)?;
         crate::utils::restrict_dir(parent);
     }
-    fs::write(path, serde_json::to_vec(&file)?)?;
+    // Write to a sibling temp file and rename so a crash can never leave a
+    // truncated recovery file that would lock the user out permanently.
+    let temp = path.with_extension("tmp");
+    let bytes = serde_json::to_vec(&file)?;
+    crate::utils::write_private_file(&temp, &bytes)?;
+    fs::rename(&temp, path).or_else(|_| {
+        fs::copy(&temp, path)?;
+        fs::remove_file(&temp)
+    })?;
     crate::utils::restrict_file(path);
     Ok(())
 }
@@ -113,10 +121,6 @@ pub fn unwrap(path: &Path, recovery_key: &str) -> Result<String> {
         .map_err(|_| DbError::Crypto("recovery key does not match this database".to_string()))?;
     String::from_utf8(plaintext)
         .map_err(|_| DbError::Crypto("invalid recovery payload".to_string()))
-}
-
-pub fn exists(path: &Path) -> bool {
-    path.exists()
 }
 
 fn crypto(error: impl std::fmt::Display) -> DbError {
@@ -171,7 +175,7 @@ mod tests {
         let path = dir.join(RECOVERY_FILE);
         let key = generate();
         wrap(&path, "correct horse battery staple", &key).unwrap();
-        assert!(exists(&path));
+        assert!(path.exists());
 
         let recovered = unwrap(&path, &key.to_lowercase()).unwrap();
         assert_eq!(recovered, "correct horse battery staple");
