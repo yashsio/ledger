@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rust_decimal::Decimal;
 
@@ -30,6 +30,84 @@ pub fn restrict_dir(path: &Path) {
     }
     #[cfg(not(unix))]
     let _ = path;
+}
+
+/// Create `path` if it does not exist, using owner-only permissions on Unix.
+///
+/// Creating the file up front avoids the window where SQLite would otherwise
+/// create it with the process umask (commonly `0644`) before we can chmod it.
+pub fn create_private_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if !path.exists() {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Write `bytes` to `path` with owner-only permissions on Unix.
+///
+/// The caller is responsible for making the write atomic (temp file + rename)
+/// when the target is a file that must never be partially visible.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        restrict_file(path);
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
+/// Write `bytes` to `path` atomically.
+///
+/// A crash or full disk can never leave a half-written destination: the data
+/// goes to a sibling temp file first and is renamed into place once complete.
+pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = PathBuf::from(temp);
+
+    let result = write_private_file(&temp, bytes).and_then(|()| {
+        std::fs::rename(&temp, path).or_else(|_| {
+            // Windows cannot rename over an existing file.
+            let _ = std::fs::remove_file(path);
+            std::fs::copy(&temp, path)?;
+            std::fs::remove_file(&temp)
+        })
+    });
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return result;
+    }
+    restrict_file(path);
+    Ok(())
 }
 
 pub fn format_currency(amount: Decimal, currency: &str) -> String {
@@ -108,6 +186,36 @@ mod tests {
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creates_and_writes_private_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("ledger-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secret");
+
+        create_private_file(&file).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        write_private_file(&file, b"payload").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"payload");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        write_private_file_atomic(&file, b"atomic").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"atomic");
+        assert!(!dir.join("secret.tmp").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

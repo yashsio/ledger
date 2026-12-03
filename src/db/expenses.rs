@@ -108,45 +108,19 @@ impl Database {
     }
 
     pub fn get_expenses_by_category(&self) -> Result<Vec<(String, Decimal)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT category, SUM(CAST(amount AS REAL)) as total FROM expenses GROUP BY category ORDER BY total DESC",
-        )?;
+        let mut stmt = self.conn.prepare("SELECT category, amount FROM expenses")?;
         let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                Decimal::from_str(&row.get::<_, String>(1)?).unwrap_or_default(),
-            ))
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut result = Vec::new();
+        let mut totals: std::collections::HashMap<String, Decimal> =
+            std::collections::HashMap::new();
         for row in rows {
-            result.push(row?);
+            let (category, amount) = row?;
+            *totals.entry(category).or_insert(Decimal::ZERO) +=
+                Decimal::from_str(&amount).unwrap_or_default();
         }
-        Ok(result)
-    }
-
-    pub fn get_expenses_by_period(&self, start: &str, end: &str) -> Result<Vec<Expense>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, date, category, description, vendor, amount, reference, notes
-             FROM expenses WHERE date >= ?1 AND date <= ?2
-             ORDER BY date DESC, id DESC",
-        )?;
-        let rows = stmt.query_map(rusqlite::params![start, end], |row| {
-            let date_str: String = row.get(1)?;
-            Ok(Expense {
-                id: row.get(0)?,
-                date: NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").unwrap_or_default(),
-                category: row.get(2)?,
-                description: row.get(3)?,
-                vendor: row.get(4)?,
-                amount: Decimal::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
-                reference: row.get(6)?,
-                notes: row.get(7)?,
-            })
-        })?;
-        let mut result = Vec::new();
-        for row in rows {
-            result.push(row?);
-        }
+        let mut result: Vec<(String, Decimal)> = totals.into_iter().collect();
+        result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         Ok(result)
     }
 }

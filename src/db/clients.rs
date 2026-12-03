@@ -106,7 +106,8 @@ impl Database {
         _currency: &str,
     ) -> Result<rust_decimal::Decimal> {
         let mut stmt = self.conn.prepare(
-            "SELECT grand_total, amount_paid FROM invoices WHERE client_id = ?1 AND status != 'Void'",
+            "SELECT grand_total, amount_paid FROM invoices
+             WHERE client_id = ?1 AND status != 'Void'",
         )?;
         let mut total_owed = rust_decimal::Decimal::ZERO;
         let rows = stmt.query_map([client_id], |row| {
@@ -118,7 +119,7 @@ impl Database {
             let (gt, ap) = row?;
             let gt: rust_decimal::Decimal = gt.parse().unwrap_or_default();
             let ap: rust_decimal::Decimal = ap.parse().unwrap_or_default();
-            total_owed += gt - ap;
+            total_owed += (gt - ap).max(rust_decimal::Decimal::ZERO);
         }
         Ok(total_owed)
     }

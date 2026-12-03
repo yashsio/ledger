@@ -32,7 +32,7 @@ pub enum DbError {
 pub type Result<T> = std::result::Result<T, DbError>;
 
 /// Current schema version, tracked with SQLite's `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 pub struct Database {
     pub conn: Connection,
@@ -40,7 +40,12 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
+        if path != Path::new(":memory:") {
+            crate::utils::create_private_file(path)?;
+        }
         let conn = Connection::open(path)?;
+        // Tighten permissions before the migration writes anything.
+        crate::utils::restrict_file(path);
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA foreign_keys=ON;
@@ -54,6 +59,14 @@ impl Database {
 
     /// Open a SQLCipher-encrypted database, verifying the passphrase.
     pub fn open_with_key(path: &Path, key: &str) -> Result<Self> {
+        if path != Path::new(":memory:") {
+            // Never create a file here: a wrong path or missing database must
+            // not leave an empty file that looks like data loss.
+            if !path.exists() {
+                return Err(DbError::NotFound);
+            }
+            crate::utils::restrict_file(path);
+        }
         let conn = Connection::open(path)?;
         Self::apply_key(&conn, key)?;
         conn.execute_batch(
@@ -178,6 +191,7 @@ impl Database {
                 tax_rate        TEXT NOT NULL DEFAULT '0',
                 tax_name        TEXT NOT NULL DEFAULT 'Tax',
                 status          TEXT NOT NULL DEFAULT 'Draft',
+                status_before_paid TEXT NOT NULL DEFAULT '',
                 amount_paid     TEXT NOT NULL DEFAULT '0',
                 sub_total       TEXT NOT NULL DEFAULT '0',
                 discount_amount TEXT NOT NULL DEFAULT '0',
@@ -283,6 +297,11 @@ impl Database {
             "invoices",
             "reference",
             "reference TEXT NOT NULL DEFAULT ''",
+        )?;
+        self.ensure_column(
+            "invoices",
+            "status_before_paid",
+            "status_before_paid TEXT NOT NULL DEFAULT ''",
         )?;
 
         // Record the schema version once all migrations have been applied.
@@ -545,6 +564,24 @@ mod tests {
         assert_eq!(results[0].description, "Cloud hosting");
     }
 
+    #[test]
+    fn test_expenses_by_category_sums_decimal_amounts() {
+        let db = test_db();
+        for (category, amount) in [("Travel", "10.10"), ("Travel", "0.20"), ("Office", "5.05")] {
+            let mut expense = Expense::new();
+            expense.category = category.to_string();
+            expense.description = "Expense".to_string();
+            expense.amount = amount.parse().unwrap();
+            db.insert_expense(&expense).unwrap();
+        }
+
+        let totals = db.get_expenses_by_category().unwrap();
+        assert_eq!(totals[0].0, "Travel");
+        assert_eq!(totals[0].1, "10.30".parse::<Decimal>().unwrap());
+        assert_eq!(totals[1].0, "Office");
+        assert_eq!(totals[1].1, "5.05".parse::<Decimal>().unwrap());
+    }
+
     // ===== INVOICE TESTS =====
 
     #[test]
@@ -647,6 +684,30 @@ mod tests {
         assert_eq!(next_num, "INV-002");
     }
 
+    #[test]
+    fn test_next_invoice_number_uses_highest_suffix() {
+        let db = test_db();
+        for number in ["INV-002", "INV-010", "CUSTOM-999"] {
+            let mut inv = Invoice::new(
+                number.to_string(),
+                "$".to_string(),
+                Decimal::ZERO,
+                "Tax".to_string(),
+            );
+            inv.client_name = "Client".to_string();
+            inv.lines.push(InvoiceLine::new(
+                "Item".to_string(),
+                Decimal::ONE,
+                Decimal::from(10),
+            ));
+            inv.compute_totals();
+            db.insert_invoice(&inv).unwrap();
+        }
+
+        // A later row with a non-INV number must not hide INV-010.
+        assert_eq!(db.next_invoice_number().unwrap(), "INV-011");
+    }
+
     // ===== PAYMENT TESTS =====
 
     #[test]
@@ -734,6 +795,129 @@ mod tests {
 
         let fetched = db.get_invoice(inv_id).unwrap();
         assert_eq!(fetched.amount_paid, Decimal::ZERO);
+    }
+
+    #[test]
+    fn test_delete_payment_restores_previous_status() {
+        let db = test_db();
+        for (number, status) in [
+            ("INV-SENT", InvoiceStatus::Sent),
+            ("INV-OVERDUE", InvoiceStatus::Overdue),
+        ] {
+            let mut inv = Invoice::new(
+                number.to_string(),
+                "$".to_string(),
+                Decimal::ZERO,
+                "Tax".to_string(),
+            );
+            inv.client_name = "Client".to_string();
+            inv.status = status;
+            inv.lines.push(InvoiceLine::new(
+                "Service".to_string(),
+                Decimal::ONE,
+                Decimal::from(100),
+            ));
+            inv.compute_totals();
+            let inv_id = db.insert_invoice(&inv).unwrap();
+
+            let mut payment = Payment::new(inv_id);
+            payment.amount = Decimal::from(100);
+            let pay_id = db.insert_payment(&payment).unwrap();
+            assert_eq!(db.get_invoice(inv_id).unwrap().status, InvoiceStatus::Paid);
+
+            db.delete_payment(pay_id).unwrap();
+            assert_eq!(db.get_invoice(inv_id).unwrap().status, status);
+        }
+    }
+
+    #[test]
+    fn test_editing_paid_invoice_reopens_when_underpaid() {
+        let db = test_db();
+        let mut inv = Invoice::new(
+            "INV-EDIT".to_string(),
+            "$".to_string(),
+            Decimal::ZERO,
+            "Tax".to_string(),
+        );
+        inv.client_name = "Client".to_string();
+        inv.due_date = Some(chrono::Local::now().date_naive() + chrono::Duration::days(7));
+        inv.lines.push(InvoiceLine::new(
+            "Service".to_string(),
+            Decimal::ONE,
+            Decimal::from(100),
+        ));
+        inv.compute_totals();
+        inv.status = InvoiceStatus::Paid;
+        inv.amount_paid = Decimal::from(100);
+        let inv_id = db.insert_invoice(&inv).unwrap();
+
+        // Increase the total while keeping the old payment, so it is no
+        // longer fully paid.
+        let mut edited = db.get_invoice(inv_id).unwrap();
+        edited.lines[0].qty = Decimal::from(2);
+        edited.lines[0].total = Decimal::from(200);
+        edited.compute_totals();
+        db.update_invoice(&edited).unwrap();
+
+        assert_eq!(db.get_invoice(inv_id).unwrap().status, InvoiceStatus::Sent);
+    }
+
+    #[test]
+    fn test_outstanding_includes_paid_invoice_with_balance() {
+        let db = test_db();
+        let mut inv = Invoice::new(
+            "INV-PARTIAL".to_string(),
+            "$".to_string(),
+            Decimal::ZERO,
+            "Tax".to_string(),
+        );
+        inv.client_name = "Client".to_string();
+        inv.lines.push(InvoiceLine::new(
+            "Service".to_string(),
+            Decimal::ONE,
+            Decimal::from(100),
+        ));
+        inv.compute_totals();
+        // A manually marked paid invoice that still owes money must stay
+        // visible in the outstanding report.
+        inv.status = InvoiceStatus::Paid;
+        inv.amount_paid = Decimal::from(40);
+        db.insert_invoice(&inv).unwrap();
+
+        let outstanding = db.get_outstanding_invoices().unwrap();
+        assert_eq!(outstanding.len(), 1);
+        assert_eq!(outstanding[0].balance_due, Decimal::from(60));
+    }
+
+    #[test]
+    fn test_payment_cannot_exceed_balance_or_target_void() {
+        let db = test_db();
+        let mut inv = Invoice::new(
+            "INV-LIMIT".to_string(),
+            "$".to_string(),
+            Decimal::ZERO,
+            "Tax".to_string(),
+        );
+        inv.client_name = "Client".to_string();
+        inv.lines.push(InvoiceLine::new(
+            "Service".to_string(),
+            Decimal::ONE,
+            Decimal::from(100),
+        ));
+        inv.compute_totals();
+        let inv_id = db.insert_invoice(&inv).unwrap();
+
+        let mut too_much = Payment::new(inv_id);
+        too_much.amount = Decimal::from(101);
+        assert!(db.insert_payment(&too_much).is_err());
+
+        let mut inv = db.get_invoice(inv_id).unwrap();
+        inv.status = InvoiceStatus::Void;
+        db.update_invoice(&inv).unwrap();
+
+        let mut payment = Payment::new(inv_id);
+        payment.amount = Decimal::from(10);
+        assert!(db.insert_payment(&payment).is_err());
     }
 
     #[test]

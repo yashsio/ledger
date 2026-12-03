@@ -12,22 +12,6 @@ pub struct AuditEntry {
 }
 
 impl Database {
-    /// Record a change outside of an existing transaction.
-    pub fn log_audit(
-        &self,
-        entity: &str,
-        entity_id: Option<i64>,
-        action: &str,
-        details: &str,
-    ) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO audit_log (entity, entity_id, action, details)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![entity, entity_id, action, details],
-        )?;
-        Ok(())
-    }
-
     /// Most recent audit entries, newest first.
     pub fn recent_audit(&self, limit: usize) -> Result<Vec<AuditEntry>> {
         let mut stmt = self.conn.prepare(

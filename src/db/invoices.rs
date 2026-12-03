@@ -64,6 +64,17 @@ impl Database {
 
     pub fn update_invoice(&self, inv: &Invoice) -> Result<()> {
         let invoice_id = inv.id.ok_or(DbError::NotFound)?;
+        // If a paid invoice is edited so its total now exceeds the recorded
+        // payments, it is no longer fully paid. Reopen it instead of leaving a
+        // "Paid" invoice with a balance that outstanding reports would hide.
+        let mut status = inv.status;
+        if status == InvoiceStatus::Paid && inv.amount_paid < inv.grand_total {
+            let today = chrono::Local::now().date_naive();
+            status = match inv.due_date {
+                Some(due) if due < today => InvoiceStatus::Overdue,
+                _ => InvoiceStatus::Sent,
+            };
+        }
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE invoices SET client_id=?1, client_name=?2, client_address=?3, client_tax_id=?4,
@@ -85,7 +96,7 @@ impl Database {
                 inv.discount_type.as_str(),
                 inv.tax_rate.to_string(),
                 inv.tax_name,
-                inv.status.as_str(),
+                status.as_str(),
                 inv.amount_paid.to_string(),
                 inv.subtotal.to_string(),
                 inv.discount_amount.to_string(),
@@ -110,6 +121,13 @@ impl Database {
                     line.rate.to_string(),
                     line.total.to_string(),
                 ],
+            )?;
+        }
+        // A manual status change supersedes any remembered pre-payment state.
+        if status != InvoiceStatus::Paid {
+            tx.execute(
+                "UPDATE invoices SET status_before_paid = '' WHERE id = ?1",
+                [invoice_id],
             )?;
         }
         super::audit::log_tx(
@@ -153,25 +171,6 @@ impl Database {
              FROM invoices ORDER BY invoice_date DESC, id DESC",
         )?;
         let rows = stmt.query_map([], |row| self.row_to_invoice(row))?;
-        let mut result = Vec::new();
-        for row in rows {
-            let mut inv = row?;
-            inv.lines = self.get_invoice_lines(inv.id.unwrap_or(0))?;
-            result.push(inv);
-        }
-        Ok(result)
-    }
-
-    pub fn get_invoices_by_status(&self, status: InvoiceStatus) -> Result<Vec<Invoice>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
-             invoice_number, reference, notes, currency, discount_rate, discount_type,
-             tax_rate, tax_name, status, amount_paid, sub_total, discount_amount,
-             tax_amount, grand_total
-             FROM invoices WHERE status = ?1
-             ORDER BY invoice_date DESC, id DESC",
-        )?;
-        let rows = stmt.query_map([status.as_str()], |row| self.row_to_invoice(row))?;
         let mut result = Vec::new();
         for row in rows {
             let mut inv = row?;
@@ -251,25 +250,28 @@ impl Database {
     }
 
     pub fn next_invoice_number(&self) -> Result<String> {
-        let max_num: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT invoice_number FROM invoices ORDER BY id DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-
-        let next = match max_num {
-            Some(num) => {
-                let n: i64 = num
-                    .strip_prefix("INV-")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                n + 1
+        // Look at every invoice, not just the most recent row: a custom or
+        // non-`INV-` number must not hide the highest existing `INV-N` suffix.
+        let mut stmt = self.conn.prepare("SELECT invoice_number FROM invoices")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut max = 0i64;
+        for row in rows {
+            let number = row?;
+            if let Some(suffix) = number.strip_prefix("INV-") {
+                if let Ok(n) = suffix.parse::<i64>() {
+                    max = max.max(n);
+                }
             }
-            None => 1,
-        };
-        Ok(format!("INV-{:03}", next))
+        }
+        Ok(format!("INV-{:03}", max.saturating_add(1)))
+    }
+
+    /// Mark issued invoices whose due date has passed as overdue.
+    pub fn mark_overdue(&self, today: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE invoices SET status = 'Overdue'
+             WHERE status = 'Sent' AND due_date != '' AND due_date < ?1",
+            [today],
+        )?)
     }
 }
