@@ -15,8 +15,7 @@ src/
 │   ├── expense.rs            Expense record
 │   ├── payment.rs            Payment record
 │   ├── invoice.rs            Invoice, line items, status, discounts
-│   ├── settings.rs           Company configuration
-│   └── transaction.rs        Legacy records retained for database compatibility
+│   └── settings.rs           Company configuration
 ├── db/
 │   ├── mod.rs                Connection, schema migration, SQLCipher, audit
 │   ├── audit.rs              Append-only change history

@@ -46,9 +46,25 @@ jobs:
       - name: Test
         run: cargo test --all-targets --locked
 
+  audit:
+    name: Security audit
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      issues: write
+      checks: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Audit dependencies
+        uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   build:
     name: Build ${{ matrix.target }}
-    needs: lint
+    needs: [lint, audit]
     strategy:
       fail-fast: false
       matrix:

@@ -9,7 +9,7 @@
 # copy:
 #
 #   curl -fsSL -o appimagetool-x86_64.AppImage \
-#     https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+#     https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 #   chmod +x appimagetool-x86_64.AppImage
 #   ./appimagetool-x86_64.AppImage --appimage-extract
 #   APPIMAGETOOL="$PWD/squashfs-root/AppRun" packaging/linux/appimage.sh
@@ -95,7 +95,7 @@ error: appimagetool not found.
 Download and extract it, then rerun with APPIMAGETOOL set:
 
   curl -fsSL -o appimagetool-x86_64.AppImage \
-    https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+    https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
   chmod +x appimagetool-x86_64.AppImage
   ./appimagetool-x86_64.AppImage --appimage-extract
   APPIMAGETOOL="$PWD/squashfs-root/AppRun" packaging/linux/appimage.sh --skip-build
