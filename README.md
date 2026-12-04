@@ -220,7 +220,8 @@ artifacts for Linux x86_64, Windows x86_64, macOS arm64, and macOS x86_64.
 | `src/db` | Persistence, migrations, backups, encryption |
 | `src/pdf` | Invoice rendering |
 | `src/ui` | iced screens, widgets, and theme |
-| `src/app.rs` | Application state and message handling |
+| `src/app` | Application state, messages, forms, and helpers |
+| `tests/` | End-to-end public-API tests |
 | `packaging/` | Platform packaging scripts |
 | `docs/` | Architecture and database reference |
 

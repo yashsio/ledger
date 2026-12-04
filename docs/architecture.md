@@ -7,8 +7,17 @@ logic can be tested without a window.
 src/
 ├── main.rs                   Binary entry point
 ├── lib.rs                    Crate root and application bootstrap
-├── app.rs                    Application state, messages, analytics
-├── utils.rs                  Currency and formatting helpers
+├── app/
+│   ├── mod.rs                Application state, update loop, analytics
+│   ├── types.rs              Screens, modals, filters, range presets
+│   ├── forms.rs              Form state and validation
+│   ├── message.rs            UI message definitions
+│   ├── helpers.rs            Paths, exports, restore, CSV helpers
+│   └── tests.rs              Pure helper and form tests
+├── utils/
+│   ├── mod.rs                Re-exports
+│   ├── fs.rs                 Permissions, private and atomic writes
+│   └── format.rs             Currency formatting
 ├── models/
 │   ├── client.rs             Client record
 │   ├── item.rs               Product/service catalog item
@@ -17,7 +26,9 @@ src/
 │   ├── invoice.rs            Invoice, line items, status, discounts
 │   └── settings.rs           Company configuration
 ├── db/
-│   ├── mod.rs                Connection, schema migration, SQLCipher, audit
+│   ├── mod.rs                Connection, SQLCipher, audit, row parsing
+│   ├── schema.rs             Schema definition and migrations
+│   ├── invoice_status.rs     Invoice status lifecycle rules
 │   ├── audit.rs              Append-only change history
 │   ├── backup.rs             Snapshots, restore, JSON export
 │   ├── recovery.rs           Recovery-key wrapping and validation
@@ -27,7 +38,8 @@ src/
 │   ├── expenses.rs           Expense CRUD and category aggregation
 │   ├── payments.rs           Payment CRUD and invoice status updates
 │   ├── reports.rs            P&L, outstanding, revenue, client statements
-│   └── settings.rs           Key-value settings store
+│   ├── settings.rs           Key-value settings store
+│   └── tests.rs              Database integration tests
 ├── pdf/
 │   ├── exporter.rs           Library-agnostic exporter interface
 │   └── printpdf_exporter.rs  printpdf implementation
@@ -46,6 +58,9 @@ src/
     ├── reports.rs            Reports and CSV export
     ├── settings.rs           Company, backups, encryption
     └── unlock.rs             Passphrase screen
+
+tests/
+└── accounting_flow.rs        Public-API end-to-end checks
 ```
 
 ## Layers
@@ -57,8 +72,13 @@ src/
 | `pdf` | Invoice rendering behind a small exporter trait |
 | `ui` | iced screens, widgets, theme, and input handling |
 
-`app.rs` owns the current screen, form state, database handle, and the message
-handler that connects UI actions to the domain layer.
+`app/mod.rs` owns the current screen, form state, database handle, and the
+message handler that connects UI actions to the domain layer. Form validation
+and filesystem/path helpers live in sibling modules so the update loop stays
+focused on orchestration.
+
+Invoice status transitions (`Draft`/`Sent`/`Overdue`/`Paid`/`Void`) are defined
+in `db/invoice_status.rs` and applied by the invoice and payment repositories.
 
 ## Screens
 
