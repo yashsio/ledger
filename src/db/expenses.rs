@@ -1,6 +1,5 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::str::FromStr;
 
 use super::{Database, DbError, Result};
 use crate::models::Expense;
@@ -67,7 +66,7 @@ impl Database {
                 category: row.get(2)?,
                 description: row.get(3)?,
                 vendor: row.get(4)?,
-                amount: Decimal::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                amount: super::decimal_cell(row, 5, "expense amount")?,
                 reference: row.get(6)?,
                 notes: row.get(7)?,
             })
@@ -95,7 +94,7 @@ impl Database {
                 category: row.get(2)?,
                 description: row.get(3)?,
                 vendor: row.get(4)?,
-                amount: Decimal::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                amount: super::decimal_cell(row, 5, "expense amount")?,
                 reference: row.get(6)?,
                 notes: row.get(7)?,
             })
@@ -117,7 +116,7 @@ impl Database {
         for row in rows {
             let (category, amount) = row?;
             *totals.entry(category).or_insert(Decimal::ZERO) +=
-                Decimal::from_str(&amount).unwrap_or_default();
+                super::parse_decimal(&amount, "expense amount")?;
         }
         let mut result: Vec<(String, Decimal)> = totals.into_iter().collect();
         result.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

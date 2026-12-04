@@ -1,6 +1,3 @@
-use rust_decimal::Decimal;
-use std::str::FromStr;
-
 use super::{Database, DbError, Result};
 use crate::models::Item;
 
@@ -58,8 +55,8 @@ impl Database {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 description: row.get(2)?,
-                unit_price: Decimal::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
-                tax_rate: Decimal::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
+                unit_price: super::decimal_cell(row, 3, "item unit price")?,
+                tax_rate: super::decimal_cell(row, 4, "item tax rate")?,
                 unit: row.get(5)?,
                 is_active: row.get::<_, i32>(6)? != 0,
             })
@@ -81,8 +78,8 @@ impl Database {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 description: row.get(2)?,
-                unit_price: Decimal::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
-                tax_rate: Decimal::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
+                unit_price: super::decimal_cell(row, 3, "item unit price")?,
+                tax_rate: super::decimal_cell(row, 4, "item tax rate")?,
                 unit: row.get(5)?,
                 is_active: row.get::<_, i32>(6)? != 0,
             })

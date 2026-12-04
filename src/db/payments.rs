@@ -12,9 +12,7 @@ fn paid_total(tx: &rusqlite::Transaction<'_>, invoice_id: i64) -> Result<Decimal
     let rows = stmt.query_map([invoice_id], |row| row.get::<_, String>(0))?;
     let mut total = Decimal::ZERO;
     for row in rows {
-        let amount = Decimal::from_str(&row?)
-            .map_err(|_| DbError::Parse("a payment amount is not a valid number".to_string()))?;
-        total += amount;
+        total += super::parse_decimal(&row?, "payment amount")?;
     }
     Ok(total)
 }
@@ -80,12 +78,15 @@ impl Database {
         if paid >= grand_total {
             // Remember the workflow state we are leaving so deleting this
             // payment later restores it instead of forcing the invoice to Draft.
+            let remember =
+                super::invoice_status::status_before_paid(InvoiceStatus::from_str(&status))
+                    .is_some();
             tx.execute(
                 "UPDATE invoices
-                 SET status_before_paid = CASE WHEN status != 'Paid' THEN status ELSE status_before_paid END,
+                 SET status_before_paid = CASE WHEN ?2 THEN status ELSE status_before_paid END,
                      status = 'Paid'
                  WHERE id = ?1 AND status != 'Void'",
-                [p.invoice_id],
+                rusqlite::params![p.invoice_id, remember],
             )?;
         }
 
@@ -127,26 +128,19 @@ impl Database {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .map_err(|_| DbError::NotFound)?;
-        let grand_total = Decimal::from_str(&grand_total)
-            .map_err(|_| DbError::Parse("the invoice total is not a valid number".to_string()))?;
-
-        if status == InvoiceStatus::Paid.as_str() && paid < grand_total {
-            let restored = match previous.as_str() {
-                "Draft" | "Sent" | "Overdue" => previous,
-                _ => {
-                    // Older databases (or a manually marked Paid invoice) have
-                    // no remembered state. Fall back to the due date.
-                    let today = chrono::Local::now().date_naive().to_string();
-                    if !due_date.is_empty() && due_date < today {
-                        InvoiceStatus::Overdue.as_str().to_string()
-                    } else {
-                        InvoiceStatus::Sent.as_str().to_string()
-                    }
-                }
-            };
+        let grand_total = super::parse_decimal(&grand_total, "invoice grand total")?;
+        let due_date = NaiveDate::parse_from_str(&due_date, "%Y-%m-%d").ok();
+        if let Some(restored) = super::invoice_status::status_after_payment_removed(
+            InvoiceStatus::from_str(&status),
+            &previous,
+            paid,
+            grand_total,
+            due_date,
+            chrono::Local::now().date_naive(),
+        ) {
             tx.execute(
                 "UPDATE invoices SET status = ?1, status_before_paid = '' WHERE id = ?2",
-                rusqlite::params![restored, invoice_id],
+                rusqlite::params![restored.as_str(), invoice_id],
             )?;
         }
 
@@ -173,7 +167,7 @@ impl Database {
                 id: row.get(0)?,
                 invoice_id: row.get(1)?,
                 date: NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").unwrap_or_default(),
-                amount: Decimal::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
+                amount: super::decimal_cell(row, 3, "payment amount")?,
                 method: row.get(4)?,
                 reference: row.get(5)?,
                 notes: row.get(6)?,
@@ -197,7 +191,7 @@ impl Database {
                 id: row.get(0)?,
                 invoice_id: row.get(1)?,
                 date: NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").unwrap_or_default(),
-                amount: Decimal::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
+                amount: super::decimal_cell(row, 3, "payment amount")?,
                 method: row.get(4)?,
                 reference: row.get(5)?,
                 notes: row.get(6)?,

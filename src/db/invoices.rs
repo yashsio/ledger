@@ -1,6 +1,4 @@
 use chrono::NaiveDate;
-use rust_decimal::Decimal;
-use std::str::FromStr;
 
 use super::{Database, DbError, Result};
 use crate::models::{DiscountType, Invoice, InvoiceLine, InvoiceStatus};
@@ -67,14 +65,13 @@ impl Database {
         // If a paid invoice is edited so its total now exceeds the recorded
         // payments, it is no longer fully paid. Reopen it instead of leaving a
         // "Paid" invoice with a balance that outstanding reports would hide.
-        let mut status = inv.status;
-        if status == InvoiceStatus::Paid && inv.amount_paid < inv.grand_total {
-            let today = chrono::Local::now().date_naive();
-            status = match inv.due_date {
-                Some(due) if due < today => InvoiceStatus::Overdue,
-                _ => InvoiceStatus::Sent,
-            };
-        }
+        let status = super::invoice_status::status_after_edit(
+            inv.status,
+            inv.amount_paid,
+            inv.grand_total,
+            inv.due_date,
+            chrono::Local::now().date_naive(),
+        );
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE invoices SET client_id=?1, client_name=?2, client_address=?3, client_tax_id=?4,
@@ -213,17 +210,17 @@ impl Database {
             reference: row.get(8)?,
             notes: row.get(9)?,
             currency: row.get(10)?,
-            discount_rate: Decimal::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
+            discount_rate: super::decimal_cell(row, 11, "invoice discount rate")?,
             discount_type: DiscountType::from_str(&row.get::<_, String>(12)?),
-            tax_rate: Decimal::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
+            tax_rate: super::decimal_cell(row, 13, "invoice tax rate")?,
             tax_name: row.get(14)?,
             status: InvoiceStatus::from_str(&row.get::<_, String>(15)?),
-            amount_paid: Decimal::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
+            amount_paid: super::decimal_cell(row, 16, "invoice amount paid")?,
             lines: Vec::new(),
-            subtotal: Decimal::from_str(&row.get::<_, String>(17)?).unwrap_or_default(),
-            discount_amount: Decimal::from_str(&row.get::<_, String>(18)?).unwrap_or_default(),
-            tax_amount: Decimal::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
-            grand_total: Decimal::from_str(&row.get::<_, String>(20)?).unwrap_or_default(),
+            subtotal: super::decimal_cell(row, 17, "invoice subtotal")?,
+            discount_amount: super::decimal_cell(row, 18, "invoice discount amount")?,
+            tax_amount: super::decimal_cell(row, 19, "invoice tax amount")?,
+            grand_total: super::decimal_cell(row, 20, "invoice grand total")?,
         };
         Ok(inv)
     }
@@ -237,9 +234,9 @@ impl Database {
                 id: row.get(0)?,
                 item_id: row.get(1)?,
                 description: row.get(2)?,
-                qty: Decimal::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
-                rate: Decimal::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
-                total: Decimal::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                qty: super::decimal_cell(row, 3, "invoice line quantity")?,
+                rate: super::decimal_cell(row, 4, "invoice line rate")?,
+                total: super::decimal_cell(row, 5, "invoice line total")?,
             })
         })?;
         let mut result = Vec::new();

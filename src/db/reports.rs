@@ -1,7 +1,6 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
-use std::str::FromStr;
 
 use super::{Database, Result};
 
@@ -47,8 +46,8 @@ pub struct ClientStatement {
 }
 
 /// Parse a money column stored as a decimal string.
-fn money(value: &str) -> Decimal {
-    Decimal::from_str(value).unwrap_or_default()
+fn money(value: &str, field: &str) -> Result<Decimal> {
+    super::parse_decimal(value, field)
 }
 
 impl Database {
@@ -65,7 +64,7 @@ impl Database {
                 stmt.query_map(rusqlite::params![start, end], |row| row.get::<_, String>(0))?;
             let mut total = Decimal::ZERO;
             for row in rows {
-                total += money(&row?);
+                total += money(&row?, "invoice grand total")?;
             }
             total
         };
@@ -78,7 +77,7 @@ impl Database {
                 stmt.query_map(rusqlite::params![start, end], |row| row.get::<_, String>(0))?;
             let mut total = Decimal::ZERO;
             for row in rows {
-                total += money(&row?);
+                total += money(&row?, "expense amount")?;
             }
             total
         };
@@ -97,7 +96,8 @@ impl Database {
             let mut totals: HashMap<String, Decimal> = HashMap::new();
             for row in rows {
                 let (description, total) = row?;
-                *totals.entry(description).or_insert(Decimal::ZERO) += money(&total);
+                *totals.entry(description).or_insert(Decimal::ZERO) +=
+                    money(&total, "invoice line total")?;
             }
             let mut totals: Vec<(String, Decimal)> = totals.into_iter().collect();
             totals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -115,7 +115,8 @@ impl Database {
             let mut totals: HashMap<String, Decimal> = HashMap::new();
             for row in rows {
                 let (category, amount) = row?;
-                *totals.entry(category).or_insert(Decimal::ZERO) += money(&amount);
+                *totals.entry(category).or_insert(Decimal::ZERO) +=
+                    money(&amount, "expense amount")?;
             }
             let mut totals: Vec<(String, Decimal)> = totals.into_iter().collect();
             totals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -143,8 +144,8 @@ impl Database {
         let rows = stmt.query_map([], |row| {
             let due_str: String = row.get(5)?;
             let due_date = NaiveDate::parse_from_str(&due_str, "%Y-%m-%d").ok();
-            let grand_total = money(&row.get::<_, String>(3)?);
-            let amount_paid = money(&row.get::<_, String>(4)?);
+            let grand_total = super::decimal_cell(row, 3, "invoice grand total")?;
+            let amount_paid = super::decimal_cell(row, 4, "invoice amount paid")?;
             let balance_due = (grand_total - amount_paid).max(Decimal::ZERO);
             let status_str: String = row.get(6)?;
             let days_overdue = due_date
@@ -195,7 +196,8 @@ impl Database {
             for row in rows {
                 let (month, total, status) = row?;
                 if status != "Void" {
-                    *income.entry(month).or_insert(Decimal::ZERO) += money(&total);
+                    *income.entry(month).or_insert(Decimal::ZERO) +=
+                        money(&total, "invoice line total")?;
                 }
             }
         }
@@ -211,7 +213,7 @@ impl Database {
             })?;
             for row in rows {
                 let (month, total) = row?;
-                *expenses.entry(month).or_insert(Decimal::ZERO) += money(&total);
+                *expenses.entry(month).or_insert(Decimal::ZERO) += money(&total, "expense amount")?;
             }
         }
 
@@ -267,8 +269,11 @@ impl Database {
                 statements.len() - 1
             });
             if let Some(grand_total) = grand_total {
-                let grand_total = money(&grand_total);
-                let amount_paid = amount_paid.map(|value| money(&value)).unwrap_or_default();
+                let grand_total = money(&grand_total, "invoice grand total")?;
+                let amount_paid = amount_paid
+                    .map(|value| money(&value, "invoice amount paid"))
+                    .transpose()?
+                    .unwrap_or_default();
                 statements[idx].total_invoiced += grand_total;
                 statements[idx].total_paid += amount_paid;
                 statements[idx].invoice_count += 1;

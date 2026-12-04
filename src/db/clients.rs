@@ -117,8 +117,8 @@ impl Database {
         })?;
         for row in rows {
             let (gt, ap) = row?;
-            let gt: rust_decimal::Decimal = gt.parse().unwrap_or_default();
-            let ap: rust_decimal::Decimal = ap.parse().unwrap_or_default();
+            let gt = super::parse_decimal(&gt, "invoice grand total")?;
+            let ap = super::parse_decimal(&ap, "invoice amount paid")?;
             total_owed += (gt - ap).max(rust_decimal::Decimal::ZERO);
         }
         Ok(total_owed)
