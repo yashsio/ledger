@@ -9,6 +9,7 @@ pub mod reports;
 pub mod settings;
 pub mod sidebar;
 pub mod theme;
+pub mod theme_file;
 pub mod unlock;
 pub mod widgets;
 
@@ -19,7 +20,7 @@ use crate::app::{App, Message, Screen, ToastKind};
 
 /// A scrollable, padded page body.
 pub fn page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    iced::widget::scrollable(container(content).padding(24).width(Fill))
+    iced::widget::scrollable(container(content).padding([8, 4]).width(Fill).height(Fill))
         .width(Fill)
         .height(Fill)
         .style(theme::scrollable)
@@ -27,6 +28,8 @@ pub fn page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    theme::set_zoom(app.zoom);
+
     if app.locked {
         return unlock::view(app);
     }
@@ -46,7 +49,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Screen::Settings => settings::view(app),
     };
 
-    let main = container(content).width(Fill).height(Fill);
+    let main = container(content)
+        .width(Fill)
+        .height(Fill)
+        .padding([20, 24]);
     let layout = row![sidebar::view(app), main].width(Fill).height(Fill);
 
     let base: Element<'_, Message> = container(layout)
@@ -75,10 +81,12 @@ fn startup_error_view(app: &App) -> Element<'_, Message> {
     let card = container(
         iced::widget::column![
             text("Ledger could not open your data")
-                .size(20)
+                .size(theme::sz(20.0))
                 .style(theme::text_danger),
-            text(message).size(14).style(theme::text_primary),
-            iced::widget::button(text("Quit").size(14))
+            text(message)
+                .size(theme::sz(14.0))
+                .style(theme::text_primary),
+            iced::widget::button(text("Quit").size(theme::sz(14.0)))
                 .on_press(Message::Quit)
                 .padding([10, 18])
                 .style(theme::danger_button),
@@ -107,7 +115,7 @@ fn toast_overlay(app: &App) -> Option<Element<'_, Message>> {
     };
     let inner = container(
         row![text(toast.message.clone())
-            .size(14)
+            .size(theme::sz(14.0))
             .style(theme::text_primary),]
         .spacing(10)
         .align_y(iced::Center),
@@ -115,7 +123,7 @@ fn toast_overlay(app: &App) -> Option<Element<'_, Message>> {
     .padding([12, 16])
     .style(move |t| theme::accent_card(t, badge));
 
-    let dismiss = iced::widget::button(text("✕").size(12).style(theme::text_muted))
+    let dismiss = iced::widget::button(text("✕").size(theme::sz(12.0)).style(theme::text_muted))
         .on_press(Message::DismissToast)
         .padding([4, 8])
         .style(theme::ghost_button);

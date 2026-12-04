@@ -18,7 +18,8 @@ fn tf<'a>(
 ) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
-        .padding([9, 12])
+        .padding([10, 12])
+        .size(theme::sz(13.0))
         .width(Fill)
         .style(theme::text_input)
 }
@@ -32,7 +33,8 @@ where
     T: ToString + PartialEq + Clone + 'a,
 {
     pick_list(options, selected, on_select)
-        .padding([9, 12])
+        .padding([10, 12])
+        .text_size(theme::sz(13.0))
         .width(Fill)
         .style(theme::pick_list)
         .menu_style(theme::pick_menu)
@@ -51,7 +53,7 @@ fn overlay<'a>(
     let layer = container(card)
         .width(Fill)
         .height(Fill)
-        .padding(28)
+        .padding(20)
         .align_x(Center)
         .align_y(Center)
         .style(theme::backdrop);
@@ -60,9 +62,12 @@ fn overlay<'a>(
 
 fn header<'a>(title: &str) -> Element<'a, Message> {
     row![
-        text(title.to_string()).size(19).style(theme::text_primary),
+        text(title.to_uppercase())
+            .size(theme::sz(17.0))
+            .font(theme::mono_bold())
+            .style(theme::text_primary),
         hfill(),
-        button(text("✕").size(13).style(theme::text_muted))
+        button(text("✕").size(theme::sz(13.0)).style(theme::text_muted))
             .on_press(Message::CloseModal)
             .padding([4, 9])
             .style(theme::ghost_button),
@@ -73,7 +78,10 @@ fn header<'a>(title: &str) -> Element<'a, Message> {
 
 fn field<'a>(name: &str, control: Element<'a, Message>) -> Element<'a, Message> {
     column![
-        text(name.to_uppercase()).size(11).style(theme::text_muted),
+        text(name.to_string())
+            .size(theme::sz(11.0))
+            .font(theme::MONO)
+            .style(theme::text_muted),
         control,
     ]
     .spacing(6)
@@ -235,8 +243,14 @@ fn item_modal(app: &App) -> Element<'_, Message> {
         .spacing(14),
         row![
             column![
-                text("ACTIVE".to_string()).size(11).style(theme::text_muted),
-                toggler(f.is_active).on_toggle(Message::ItemActive).size(20),
+                text("ACTIVE")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
+                toggler(f.is_active)
+                    .on_toggle(Message::ItemActive)
+                    .size(theme::sz(20.0))
+                    .style(theme::toggler_style),
             ]
             .spacing(6),
             hfill(),
@@ -621,12 +635,35 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
     let e = &app.editor;
     let mut rows = column![
         row![
-            iced::widget::container(text("Description").size(11).style(theme::text_muted))
-                .width(Fill),
-            iced::widget::container(text("Qty").size(11).style(theme::text_muted)).width(70),
-            iced::widget::container(text("Rate").size(11).style(theme::text_muted)).width(100),
-            iced::widget::container(text("Total").size(11).style(theme::text_muted)).width(110),
-            iced::widget::container(text("").size(11)).width(40),
+            iced::widget::container(
+                text("DESCRIPTION")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint)
+            )
+            .width(Fill),
+            iced::widget::container(
+                text("QTY")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint)
+            )
+            .width(70),
+            iced::widget::container(
+                text("RATE")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint)
+            )
+            .width(100),
+            iced::widget::container(
+                text("TOTAL")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint)
+            )
+            .width(110),
+            iced::widget::container(text("").size(theme::sz(10.0))).width(40),
         ]
         .spacing(10),
         Space::new().height(6),
@@ -640,6 +677,7 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
                 text_input("Description", &line.description)
                     .on_input(move |v| Message::LineField(idx, LineField::Description, v))
                     .padding([8, 10])
+                    .size(theme::sz(12.0))
                     .style(theme::text_input)
             )
             .width(Fill),
@@ -647,6 +685,7 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
                 text_input("0", &line.qty)
                     .on_input(move |v| Message::LineField(idx, LineField::Qty, v))
                     .padding([8, 10])
+                    .size(theme::sz(12.0))
                     .style(theme::text_input)
             )
             .width(70),
@@ -654,13 +693,19 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
                 text_input("0.00", &line.rate)
                     .on_input(move |v| Message::LineField(idx, LineField::Rate, v))
                     .padding([8, 10])
+                    .size(theme::sz(12.0))
                     .style(theme::text_input)
             )
             .width(100),
-            iced::widget::container(text(fmt(total)).size(14).style(theme::text_primary))
-                .width(110),
             iced::widget::container(
-                button(text("✕").size(12).style(theme::text_danger))
+                text(fmt(total))
+                    .size(theme::sz(12.0))
+                    .font(theme::MONO)
+                    .style(theme::text_primary)
+            )
+            .width(110),
+            iced::widget::container(
+                button(text("✕").size(theme::sz(12.0)).style(theme::text_danger))
                     .on_press(Message::RemoveLine(idx))
                     .padding([8, 10])
                     .style(theme::danger_soft_button)
@@ -683,6 +728,7 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
             text_input("New line description", &e.new_line.description)
                 .on_input(|v| Message::NewLineField(LineField::Description, v))
                 .padding([8, 10])
+                .size(theme::sz(12.0))
                 .style(theme::text_input)
         )
         .width(Fill),
@@ -690,6 +736,7 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
             text_input("0", &e.new_line.qty)
                 .on_input(|v| Message::NewLineField(LineField::Qty, v))
                 .padding([8, 10])
+                .size(theme::sz(12.0))
                 .style(theme::text_input)
         )
         .width(70),
@@ -697,6 +744,7 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
             text_input("0.00", &e.new_line.rate)
                 .on_input(|v| Message::NewLineField(LineField::Rate, v))
                 .padding([8, 10])
+                .size(theme::sz(12.0))
                 .style(theme::text_input)
         )
         .width(100),
@@ -710,9 +758,10 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
 
     container(
         column![
-            text("Line items".to_string())
-                .size(15)
-                .style(theme::text_primary),
+            text("line items")
+                .size(theme::sz(11.0))
+                .font(theme::mono_bold())
+                .style(theme::text_accent),
             Space::new().height(10),
             rows,
             Space::new().height(12),
@@ -727,27 +776,44 @@ fn invoice_lines(app: &App) -> Element<'_, Message> {
 
 fn total_row(label: &str, value: String) -> Element<'static, Message> {
     row![
-        text(label.to_string()).size(13).style(theme::text_muted),
+        text(label.to_string())
+            .size(theme::sz(12.0))
+            .style(theme::text_faint),
         hfill(),
-        text(value).size(13).style(theme::text_primary),
+        text(value)
+            .size(theme::sz(12.0))
+            .font(theme::MONO)
+            .style(theme::text_primary),
     ]
     .into()
 }
 
 fn total_row_bold(label: &str, value: String) -> Element<'static, Message> {
     row![
-        text(label.to_string()).size(15).style(theme::text_primary),
+        text(label.to_string())
+            .size(theme::sz(14.0))
+            .font(theme::mono_bold())
+            .style(theme::text_primary),
         hfill(),
-        text(value).size(15).style(theme::text_primary),
+        text(value)
+            .size(theme::sz(14.0))
+            .font(theme::mono_bold())
+            .style(theme::text_primary),
     ]
     .into()
 }
 
 fn total_row_accent(label: &str, value: String) -> Element<'static, Message> {
     row![
-        text(label.to_string()).size(15).style(theme::text_accent),
+        text(label.to_string())
+            .size(theme::sz(14.0))
+            .font(theme::mono_bold())
+            .style(theme::text_accent),
         hfill(),
-        text(value).size(15).style(theme::text_accent),
+        text(value)
+            .size(theme::sz(14.0))
+            .font(theme::mono_bold())
+            .style(theme::text_accent),
     ]
     .into()
 }
@@ -774,7 +840,7 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
     if app.modal_payments.is_empty() {
         history = history.push(
             text("No payments recorded yet.")
-                .size(13)
+                .size(theme::sz(13.0))
                 .style(theme::text_muted),
         );
     } else {
@@ -783,22 +849,22 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
             history = history.push(
                 row![
                     text(p.date.to_string())
-                        .size(13)
+                        .size(theme::sz(13.0))
                         .style(theme::text_muted)
                         .width(120),
                     text(p.method.clone())
-                        .size(13)
+                        .size(theme::sz(13.0))
                         .style(theme::text_primary)
                         .width(150),
                     text(p.reference.clone())
-                        .size(13)
+                        .size(theme::sz(13.0))
                         .style(theme::text_muted)
                         .width(Fill),
                     text(format!("{}{}", currency, fmt(p.amount)))
-                        .size(13)
+                        .size(theme::sz(13.0))
                         .style(theme::text_success)
                         .width(120),
-                    button(text("✕").size(12).style(theme::text_danger))
+                    button(text("✕").size(theme::sz(12.0)).style(theme::text_danger))
                         .on_press(Message::AskDeletePayment(id))
                         .padding([6, 9])
                         .style(theme::danger_soft_button),
@@ -812,38 +878,54 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
     let summary = row![
         container(
             column![
-                text("TOTAL".to_string()).size(11).style(theme::text_muted),
+                text("TOTAL")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
                 text(format!("{}{}", currency, fmt(total)))
-                    .size(16)
+                    .size(theme::sz(16.0))
+                    .font(theme::mono_bold())
                     .style(theme::text_primary),
             ]
             .spacing(2)
         )
+        .style(theme::card)
+        .padding([10, 12])
         .width(Fill),
         container(
             column![
-                text("PAID".to_string()).size(11).style(theme::text_muted),
+                text("PAID")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
                 text(format!("{}{}", currency, fmt(paid)))
-                    .size(16)
+                    .size(theme::sz(16.0))
+                    .font(theme::mono_bold())
                     .style(theme::text_success),
             ]
             .spacing(2)
         )
+        .style(theme::card)
+        .padding([10, 12])
         .width(Fill),
         container(
             column![
-                text("BALANCE DUE".to_string())
-                    .size(11)
-                    .style(theme::text_muted),
+                text("BALANCE DUE")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
                 text(format!("{}{}", currency, fmt(balance)))
-                    .size(16)
+                    .size(theme::sz(16.0))
+                    .font(theme::mono_bold())
                     .style(theme::text_accent),
             ]
             .spacing(2)
         )
+        .style(theme::card)
+        .padding([10, 12])
         .width(Fill),
     ]
-    .spacing(16);
+    .spacing(8);
 
     let f = &app.payment_form;
     let form = column![
@@ -900,17 +982,19 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
     let body = column![
         summary,
         Space::new().height(18),
-        text(format!("Payment history — {}", invoice_number))
-            .size(15)
-            .style(theme::text_primary),
+        text(format!("payment history — {}", invoice_number))
+            .size(theme::sz(11.0))
+            .font(theme::mono_bold())
+            .style(theme::text_accent),
         Space::new().height(10),
         history,
         Space::new().height(20),
         iced::widget::rule::horizontal(1.0),
         Space::new().height(18),
-        text("Record a payment".to_string())
-            .size(15)
-            .style(theme::text_primary),
+        text("record a payment")
+            .size(theme::sz(11.0))
+            .font(theme::mono_bold())
+            .style(theme::text_accent),
         Space::new().height(12),
         form,
     ]
@@ -952,11 +1036,11 @@ fn recovery_modal(key: &str) -> Element<'static, Message> {
              data folder, so keep it with your database backups."
                 .to_string()
         )
-        .size(14)
+        .size(theme::sz(14.0))
         .style(theme::text_muted)
         .width(Fill),
         Space::new().height(14),
-        container(text(key).size(16).style(theme::text_primary))
+        container(text(key).size(theme::sz(16.0)).style(theme::text_primary))
             .padding(14)
             .width(Fill)
             .style(theme::card),
@@ -997,12 +1081,12 @@ fn restore_modal(path: &std::path::Path) -> Element<'static, Message> {
              A snapshot of the current database is saved first."
                 .to_string()
         )
-        .size(14)
+        .size(theme::sz(14.0))
         .style(theme::text_muted)
         .width(Fill),
         Space::new().height(10),
         text(path.display().to_string())
-            .size(12)
+            .size(theme::sz(12.0))
             .style(theme::text_primary)
             .width(Fill),
     ];
@@ -1030,7 +1114,7 @@ fn restore_modal(path: &std::path::Path) -> Element<'static, Message> {
 
 fn confirm_modal(title: &str, message: &str) -> Element<'static, Message> {
     let body = text(message.to_string())
-        .size(14)
+        .size(theme::sz(14.0))
         .style(theme::text_muted)
         .width(Fill);
 

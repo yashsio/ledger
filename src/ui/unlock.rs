@@ -1,24 +1,25 @@
-use iced::widget::{column, container, text, text_input, Space};
+use iced::widget::{column, container, text, text_input};
 use iced::{Center, Element, Fill, Length};
 
 use super::theme;
-use super::widgets::soft_btn;
+use super::widgets::{primary_btn, soft_btn, vspace};
 use crate::app::{App, Message};
 
 /// Full-window unlock screen shown before an encrypted database is opened.
 pub fn view(app: &App) -> Element<'_, Message> {
     let mut form = column![
-        text("Ledger".to_string())
-            .size(30)
-            .style(theme::text_primary),
+        text("LEDGER")
+            .size(theme::sz(24.0))
+            .font(theme::mono_bold())
+            .style(theme::text_accent),
         text(if app.recovery_mode {
             "Enter the recovery key you saved when encryption was enabled."
         } else {
             "Enter your passphrase to unlock this encrypted database."
         })
-        .size(13)
+        .size(theme::sz(12.0))
         .style(theme::text_muted),
-        Space::new().height(10),
+        vspace(10),
     ]
     .spacing(10)
     .width(Fill);
@@ -29,6 +30,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .on_input(Message::RecoveryInput)
                 .on_submit(Message::RecoverySubmit)
                 .padding([10, 12])
+                .size(theme::sz(13.0))
                 .width(Fill)
                 .style(theme::text_input),
         );
@@ -39,43 +41,45 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .on_submit(Message::UnlockSubmit)
                 .secure(true)
                 .padding([10, 12])
+                .size(theme::sz(13.0))
                 .width(Fill)
                 .style(theme::text_input),
         );
     }
 
     if let Some(error) = &app.unlock_error {
-        form = form.push(text(error.clone()).size(12).style(theme::text_danger));
+        form = form.push(
+            text(error.clone())
+                .size(theme::sz(12.0))
+                .style(theme::text_danger),
+        );
     }
 
     if app.recovery_mode {
         form = form
-            .push(container(super::widgets::primary_btn(
-                "Unlock with recovery key",
+            .push(container(primary_btn(
+                "unlock with recovery key",
                 Message::RecoverySubmit,
             )))
             .push(container(soft_btn(
-                "Use passphrase",
+                "use passphrase",
                 Message::ToggleRecoveryMode,
             )));
     } else {
         form = form
-            .push(container(super::widgets::primary_btn(
-                "Unlock",
-                Message::UnlockSubmit,
-            )))
+            .push(container(primary_btn("unlock", Message::UnlockSubmit)))
             .push(container(soft_btn(
-                "Use recovery key",
+                "use recovery key",
                 Message::ToggleRecoveryMode,
             )));
     }
 
-    let card = container(form)
+    let panel = container(form)
         .padding(28)
         .width(Length::Fixed(460.0))
         .style(theme::panel);
 
-    container(card)
+    container(panel)
         .width(Fill)
         .height(Fill)
         .align_x(Center)
