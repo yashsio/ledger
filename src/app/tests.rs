@@ -116,3 +116,56 @@ fn invoice_validation_rejects_bad_input() {
     editor.lines[0].qty = "0".to_string();
     assert!(editor.validate().is_err());
 }
+
+#[test]
+fn zoom_keybinds_are_recognized() {
+    use iced::keyboard::key::{Code, Physical};
+    use iced::keyboard::{Key, Modifiers};
+
+    let ctrl = Modifiers::CTRL;
+    let none = Modifiers::default();
+
+    assert!(matches!(
+        zoom_shortcut(
+            Key::Character("+"),
+            Key::Character("+"),
+            Physical::Code(Code::Equal),
+            ctrl
+        ),
+        Some(Message::ZoomIn)
+    ));
+    assert!(matches!(
+        zoom_shortcut(
+            Key::Character("="),
+            Key::Character("+"),
+            Physical::Code(Code::Equal),
+            ctrl
+        ),
+        Some(Message::ZoomIn)
+    ));
+    assert!(matches!(
+        zoom_shortcut(
+            Key::Character("-"),
+            Key::Character("-"),
+            Physical::Code(Code::Minus),
+            ctrl
+        ),
+        Some(Message::ZoomOut)
+    ));
+    assert!(matches!(
+        zoom_shortcut(
+            Key::Character("0"),
+            Key::Character("0"),
+            Physical::Code(Code::Digit0),
+            ctrl
+        ),
+        Some(Message::ZoomReset)
+    ));
+    assert!(zoom_shortcut(
+        Key::Character("+"),
+        Key::Character("+"),
+        Physical::Code(Code::Equal),
+        none
+    )
+    .is_none());
+}

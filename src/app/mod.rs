@@ -43,7 +43,7 @@ pub struct App {
     pub startup_error: Option<String>,
 
     pub screen: Screen,
-    pub dark_mode: bool,
+    pub zoom: u16,
     pub modal: Modal,
     pub toast: Option<Toast>,
     toast_ttl: u8,
@@ -139,12 +139,14 @@ impl App {
                 }
             }
         };
+        let _ = crate::ui::theme::reload_theme_from_disk(crate::ui::theme::theme_path());
+        let zoom = crate::ui::theme::current_theme_config().zoom;
         let (range_start, range_end) = range_dates(RangePreset::ThisYear);
         let mut app = Self {
             db,
             startup_error,
             screen: Screen::Dashboard,
-            dark_mode: false,
+            zoom,
             modal: Modal::None,
             toast: None,
             toast_ttl: 0,
@@ -215,6 +217,7 @@ impl App {
             .title(App::window_title)
             .theme(App::theme)
             .subscription(App::subscription)
+            .default_font(iced::Font::MONOSPACE)
             .window_size(Size::new(1360.0, 860.0))
             .resizable(true)
             .run()
@@ -230,14 +233,31 @@ impl App {
     }
 
     pub fn theme(&self) -> Theme {
-        crate::ui::theme::app_theme(self.dark_mode)
+        crate::ui::theme::app_theme()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        let keyboard = iced::event::listen_with(|event, _status, _window| {
+            if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                modifiers,
+                ..
+            }) = event
+            {
+                return zoom_shortcut(key.as_ref(), modified_key.as_ref(), physical_key, modifiers);
+            }
+            None
+        });
+
         if self.toast.is_some() {
-            iced::time::every(Duration::from_secs(1)).map(|_| Message::ToastTick)
+            Subscription::batch(vec![
+                keyboard,
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::ToastTick),
+            ])
         } else {
-            Subscription::none()
+            keyboard
         }
     }
 
@@ -314,10 +334,20 @@ impl App {
         self.toast_ttl = 4;
     }
 
+    fn set_zoom(&mut self, zoom: u16) {
+        self.zoom = zoom.clamp(80, 300);
+        crate::ui::theme::set_zoom(self.zoom);
+        let _ = crate::ui::theme::save_zoom(self.zoom, crate::ui::theme::theme_path());
+    }
+
     // -- helpers ----------------------------------------------------------
 
     pub fn data_dir() -> PathBuf {
         data_directory()
+    }
+
+    pub fn theme_path() -> PathBuf {
+        data_directory().join("prefs.toml")
     }
 
     pub fn invoice_number_for(&self, id: i64) -> String {
@@ -424,6 +454,63 @@ impl App {
     }
 }
 
+fn zoom_shortcut(
+    key: iced::keyboard::Key<&str>,
+    modified_key: iced::keyboard::Key<&str>,
+    physical_key: iced::keyboard::key::Physical,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    if !modifiers.command() {
+        return None;
+    }
+
+    use iced::keyboard::key::{Code, Physical};
+
+    let physical_in = matches!(
+        physical_key,
+        Physical::Code(Code::Equal | Code::NumpadAdd | Code::NumpadEqual)
+    );
+    let physical_out = matches!(
+        physical_key,
+        Physical::Code(Code::Minus | Code::NumpadSubtract)
+    );
+    let physical_reset = matches!(physical_key, Physical::Code(Code::Digit0 | Code::Numpad0));
+
+    let zoom_in = physical_in
+        || matches!(
+            key,
+            iced::keyboard::Key::Character("+") | iced::keyboard::Key::Character("=")
+        )
+        || matches!(
+            modified_key,
+            iced::keyboard::Key::Character("+") | iced::keyboard::Key::Character("=")
+        );
+
+    let zoom_out = physical_out
+        || matches!(
+            key,
+            iced::keyboard::Key::Character("-") | iced::keyboard::Key::Character("_")
+        )
+        || matches!(
+            modified_key,
+            iced::keyboard::Key::Character("-") | iced::keyboard::Key::Character("_")
+        );
+
+    let reset = physical_reset
+        || matches!(key, iced::keyboard::Key::Character("0"))
+        || matches!(modified_key, iced::keyboard::Key::Character("0"));
+
+    if zoom_in {
+        Some(Message::ZoomIn)
+    } else if zoom_out {
+        Some(Message::ZoomOut)
+    } else if reset {
+        Some(Message::ZoomReset)
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Update
 // ---------------------------------------------------------------------------
@@ -451,7 +538,9 @@ impl App {
                     self.refresh_analytics_ui();
                 }
             }
-            Message::ToggleTheme => self.dark_mode = !self.dark_mode,
+            Message::ZoomIn => self.set_zoom(self.zoom.saturating_add(5)),
+            Message::ZoomOut => self.set_zoom(self.zoom.saturating_sub(5)),
+            Message::ZoomReset => self.set_zoom(115),
             Message::Quit => return iced::exit(),
             Message::DismissToast => {
                 self.toast = None;

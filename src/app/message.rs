@@ -9,7 +9,9 @@ use super::types::*;
 #[derive(Debug, Clone)]
 pub enum Message {
     Navigate(Screen),
-    ToggleTheme,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     ToastTick,
     DismissToast,
     Quit,
