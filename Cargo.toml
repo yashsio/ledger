@@ -43,6 +43,7 @@ directories = "6"
 rfd = "0.15"
 qrcode = { version = "0.14", default-features = false }
 zeroize = "1"
+toml = "1"
 
 [profile.release]
 opt-level = 3
