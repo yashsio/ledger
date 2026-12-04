@@ -19,6 +19,8 @@ print-ready PDFs. No account, no server, no browser tab.
 
 Built in Rust with [iced](https://iced.rs).
 
+![Ledger preview](ledger-preview.png)
+
 ## What you get
 
 - **Invoices without the busywork.** Line items, catalog quick-add, discounts,
@@ -139,15 +141,3 @@ CI runs these checks on every push and pull request.
 - [Database](docs/database.md) — storage, schema, backups, encryption
 - [Contributing](CONTRIBUTING.md)
 - [License](LICENSE) — GPL-3.0-only
-
-## Releases
-
-Releases are tag-driven, and the tag must match `Cargo.toml`:
-
-```bash
-git tag v0.3.0
-git push origin v0.3.0
-```
-
-Each release publishes checksums and build provenance attestations where the
-repository configuration allows them.
