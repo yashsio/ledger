@@ -16,7 +16,7 @@
 #
 # Usage:
 #   packaging/linux/appimage.sh
-#   packaging/linux/appimage.sh --version 0.2.1 --target x86_64-unknown-linux-gnu
+#   packaging/linux/appimage.sh --version 0.3.0 --target x86_64-unknown-linux-gnu
 #   packaging/linux/appimage.sh --skip-build
 #
 # Output:

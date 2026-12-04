@@ -5,7 +5,7 @@
 <h1 align="center">Ledger</h1>
 
 <p align="center">
-  Desktop accounting and invoicing for small businesses.
+  Small-business accounting that stays on your computer.
 </p>
 
 <p align="center">
@@ -13,89 +13,52 @@
   <a href="https://github.com/yashsio/ledger/actions/workflows/release.yml"><img src="https://github.com/yashsio/ledger/actions/workflows/release.yml/badge.svg" alt="Release"></a>
 </p>
 
-Ledger is a native desktop application for managing clients, invoices, expenses,
-and payments. It runs entirely offline, stores data in a local SQLite database,
-and produces print-ready PDF invoices. It is written in Rust with the
-[iced](https://iced.rs) GUI framework.
+Ledger is a native desktop app for invoices, clients, expenses, and payments.
+It runs offline, stores everything in a local SQLite database, and produces
+print-ready PDFs. No account, no server, no browser tab.
 
-## Features
+Built in Rust with [iced](https://iced.rs).
 
-**Invoicing**
-- Create and edit invoices with line items, catalog quick-add, discounts, and tax.
-- Move invoices through Draft, Sent, Paid, Overdue, and Void states.
-- Record partial or full payments; balances and status update automatically.
-- Export branded A4 PDFs with logo, tax IDs, payment details, reference/PO,
-  optional watermark, QR code, and multi-page pagination.
+## What you get
 
-**Clients and catalog**
-- Client directory with contact details, notes, and outstanding balances.
-- Reusable products and services with pricing, unit, and tax rate.
-- Search clients and catalog items.
+- **Invoices without the busywork.** Line items, catalog quick-add, discounts,
+  tax, partial payments, and statuses that update themselves.
+- **A clear view of the business.** Outstanding balances, profit and loss,
+  expenses by category, and client statements.
+- **Print-ready PDFs.** Branded A4 invoices with logo, tax IDs, payment details,
+  QR code, watermark, and multi-page pagination.
+- **Data that stays yours.** Local-only storage, daily backups, validated
+  restore, an append-only audit trail, and optional SQLCipher encryption.
+- **A proper desktop app.** Native window, light and dark themes, keyboard-
+  friendly forms, and no network dependency.
 
-**Expenses and reporting**
-- Track expenses by category, vendor, and date.
-- Profit and loss, expenses by category, outstanding invoices, and client statements.
-- Export reports to CSV.
+## Install
 
-**Data and security**
-- Daily automatic backups, manual snapshots, validated restore, and JSON export.
-- Append-only audit trail for invoice and payment changes.
-- Optional SQLCipher encryption with a one-time recovery key.
-- Data files restricted to the current user on Unix.
-
-**Interface**
-- Light and dark themes.
-- Native window; no browser, server, or account required.
-
-## Installation
-
-### Prebuilt releases
-
-Download the latest package for your platform from
+Download the latest package from
 [Releases](https://github.com/yashsio/ledger/releases).
 
 | Platform | Package |
 |----------|---------|
 | Linux x86_64 | `ledger-<version>-x86_64.AppImage` (recommended) |
-| Linux x86_64 | `ledger-<version>-linux-x86_64.tar.gz` (optional) |
+| Linux x86_64 | `ledger-<version>-linux-x86_64.tar.gz` |
 | Windows x86_64 | `ledger-<version>-windows-x86_64.zip` |
 | macOS arm64 | `ledger-<version>-macos-arm64.dmg` |
 | macOS x86_64 | `ledger-<version>-macos-x86_64.dmg` |
 
 **Linux**
 
-The AppImage is the recommended package. It bundles the application and its
-runtime libraries, so it runs on most x86_64 desktops without installation:
-
 ```bash
 chmod +x ledger-<version>-x86_64.AppImage
 ./ledger-<version>-x86_64.AppImage
 ```
 
-Optional tarball, for users who prefer a system-wide install:
-
-```bash
-tar xzf ledger-<version>-linux-x86_64.tar.gz
-cd ledger-<version>-linux-x86_64
-./install.sh
-ledger
-```
-
-`install.sh` installs the launcher, application, desktop entry, and icons under
-`~/.local` by default. Set `PREFIX` to install elsewhere. Start the application
-with `ledger`; the packaged launcher resolves runtime libraries on NixOS.
-
-**macOS**
-
-Open the DMG and drag Ledger to Applications. Unsigned builds require
+**macOS:** open the DMG and drag Ledger to Applications. Unsigned builds need
 right-click → Open on first launch.
 
-**Windows**
+**Windows:** extract the ZIP and run `ledger.exe`. If SmartScreen appears,
+choose **More info → Run anyway**.
 
-Extract the ZIP and run `ledger.exe`. If SmartScreen appears, choose
-**More info → Run anyway**.
-
-### NixOS
+**NixOS**
 
 ```bash
 nix run github:yashsio/ledger
@@ -103,76 +66,47 @@ nix run github:yashsio/ledger
 nix profile install github:yashsio/ledger
 ```
 
-The flake package wraps the binary with the required GUI libraries and keyboard
-data. The AppImage also runs with `--appimage-extract-and-run` or under
-`appimage-run`.
+The AppImage bundles its own GUI runtime libraries. On other Linux systems,
+install `libxkbcommon` and `libwayland-client` if Ledger reports them missing.
 
-### Linux runtime libraries
-
-The application loads `libxkbcommon` and `libwayland-client` at runtime. Most
-desktop installations provide them. If Ledger reports a missing library,
-install the packages for your distribution:
-
-| Distribution | Command |
-|--------------|---------|
-| Debian/Ubuntu | `sudo apt install libxkbcommon0 libwayland-client0` |
-| Fedora | `sudo dnf install libxkbcommon wayland` |
-| Arch | `sudo pacman -S libxkbcommon wayland` |
-
-The AppImage includes its own copy of `libxkbcommon` and `libwayland-client`, so
-it does not need them installed separately. On NixOS, use the flake or the
-AppImage. The prebuilt binary targets glibc 2.35 or newer; older distributions
-should build from source.
-
-## Getting started
+## Quick start
 
 1. Open **Settings** and enter your company details, currency, and default tax rate.
-2. Add clients and catalog items.
+2. Add clients and a few catalog items.
 3. Create an invoice, add line items, and export the PDF.
-4. Record payments as they arrive. Invoice status and balance update automatically.
+4. Record payments as they arrive. Balances and statuses take care of themselves.
 
 ## Data and security
 
-Ledger runs offline and keeps all data on the local machine.
+Everything stays on the local machine. Daily snapshots are pruned to the twelve
+newest, restores are validated before they touch the live database, and
+encryption can be enabled later from **Settings → Encryption**.
 
-| Platform | Database location |
-|----------|-------------------|
-| Linux | `~/.local/share/ledger/ledger.db` |
-| macOS | `~/Library/Application Support/com.ledger.Ledger/ledger.db` |
-| Windows | `%APPDATA%\ledger\Ledger\data\ledger.db` |
+On Unix, data files are created with owner-only permissions. If you enable
+encryption, keep the recovery key somewhere separate from the database and its
+backups — losing both the passphrase and the key makes the data unrecoverable.
 
-### Backups
+See [docs/database.md](docs/database.md) for storage locations, schema, backup,
+and encryption details.
 
-- A snapshot is written once per day and pruned to the twelve newest files.
-- **Settings → Data safety** provides manual backup, restore, and JSON export.
-- Restore validates the file with `PRAGMA integrity_check` and keeps a
-  pre-restore snapshot of the live database.
+## Build from source
 
-### Encryption
-
-Encryption is optional. Set a passphrase under **Settings → Encryption**; the
-existing database is migrated in place and the passphrase is required on every
-launch. Enabling encryption also creates a one-time recovery key. Store it
-separately from the database and its backups. If both the passphrase and the
-recovery key are lost, the database cannot be recovered.
-
-See [docs/database.md](https://github.com/yashsio/ledger/blob/main/docs/database.md)
-for storage, schema, audit, backup, and encryption details.
-
-## Building from source
-
-### Nix
+With Nix:
 
 ```bash
 nix develop
 cargo build --release
 ```
 
-### Manual
+Otherwise install a stable Rust toolchain and the platform dependencies, then:
 
-Install a stable Rust toolchain, then the platform dependencies.
+```bash
+cargo build --release
+cargo run --release
+```
 
-**Ubuntu/Debian**
+<details>
+<summary>Linux build dependencies (Debian/Ubuntu)</summary>
 
 ```bash
 sudo apt-get install -y pkg-config \
@@ -184,22 +118,10 @@ sudo apt-get install -y pkg-config \
   libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev
 ```
 
-**macOS**
+</details>
 
-```bash
-xcode-select --install
-```
-
-**Windows**
-
-Install the Visual Studio C++ build tools and use the MSVC toolchain.
-
-Then build and run:
-
-```bash
-cargo build --release
-cargo run --release
-```
+On macOS, install the Xcode command-line tools. On Windows, use the MSVC
+toolchain with the Visual Studio C++ build tools.
 
 ## Development
 
@@ -209,67 +131,23 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
-CI runs these checks on every push and pull request, and builds release
-artifacts for Linux x86_64, Windows x86_64, macOS arm64, and macOS x86_64.
+CI runs these checks on every push and pull request.
 
-## Project structure
+## Documentation
 
-| Path | Contents |
-|------|----------|
-| `src/models` | Domain records |
-| `src/db` | Persistence, migrations, backups, encryption |
-| `src/pdf` | Invoice rendering |
-| `src/ui` | iced screens, widgets, and theme |
-| `src/app` | Application state, messages, forms, and helpers |
-| `tests/` | End-to-end public-API tests |
-| `packaging/` | Platform packaging scripts |
-| `docs/` | Architecture and database reference |
-
-See
-[docs/architecture.md](https://github.com/yashsio/ledger/blob/main/docs/architecture.md)
-for the module map and screen reference.
+- [Architecture](docs/architecture.md) — module map and layers
+- [Database](docs/database.md) — storage, schema, backups, encryption
+- [Contributing](CONTRIBUTING.md)
+- [License](LICENSE) — GPL-3.0-only
 
 ## Releases
 
-Releases are tag-driven, and the tag must match the version in `Cargo.toml`:
+Releases are tag-driven, and the tag must match `Cargo.toml`:
 
 ```bash
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
-The release workflow builds and publishes:
-
-| Platform | Artifact |
-|----------|----------|
-| Linux x86_64 | `ledger-<version>-x86_64.AppImage` (primary) and `ledger-<version>-linux-x86_64.tar.gz` |
-| Windows x86_64 | `ledger-<version>-windows-x86_64.zip` |
-| macOS arm64 | `ledger-<version>-macos-arm64.dmg` and `.zip` |
-| macOS x86_64 | `ledger-<version>-macos-x86_64.dmg` and `.zip` |
-
-Each release includes per-artifact `.sha256` files, a combined `SHA256SUMS.txt`,
-and GitHub build provenance attestations.
-
-```bash
-sha256sum -c ledger-<version>-linux-x86_64.tar.gz.sha256
-gh attestation verify ledger-<version>-linux-x86_64.tar.gz --repo yashsio/ledger
-```
-
-Provenance attestations require a public repository or a GitHub Enterprise plan
-that supports them. Code signing is optional: macOS signing and notarization and
-Windows Authenticode activate when the corresponding repository secrets are set.
-Without them, artifacts are unsigned.
-
-Packaging scripts are available for each platform under
-[`packaging/`](https://github.com/yashsio/ledger/tree/main/packaging).
-
-## Contributing
-
-Issues and pull requests are welcome. See
-[CONTRIBUTING.md](https://github.com/yashsio/ledger/blob/main/CONTRIBUTING.md) for
-the development workflow and coding guidelines.
-
-## License
-
-Ledger is released under the GNU General Public License v3.0 only. See
-[LICENSE](LICENSE).
+Each release publishes checksums and build provenance attestations where the
+repository configuration allows them.
