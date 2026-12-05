@@ -23,6 +23,16 @@ impl Database {
     }
 
     pub fn delete_client(&self, id: i64) -> Result<()> {
+        let linked: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM invoices WHERE client_id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if linked > 0 {
+            return Err(DbError::Parse(format!(
+                "this client still has {linked} linked invoice(s); reassign or delete them first"
+            )));
+        }
         let rows = self
             .conn
             .execute("DELETE FROM clients WHERE id = ?1", [id])?;
@@ -106,7 +116,8 @@ impl Database {
         _currency: &str,
     ) -> Result<rust_decimal::Decimal> {
         let mut stmt = self.conn.prepare(
-            "SELECT grand_total, amount_paid FROM invoices WHERE client_id = ?1 AND status != 'Void'",
+            "SELECT grand_total, amount_paid FROM invoices
+             WHERE client_id = ?1 AND status NOT IN ('Draft', 'Void')",
         )?;
         let mut total_owed = rust_decimal::Decimal::ZERO;
         let rows = stmt.query_map([client_id], |row| {
@@ -116,9 +127,9 @@ impl Database {
         })?;
         for row in rows {
             let (gt, ap) = row?;
-            let gt: rust_decimal::Decimal = gt.parse().unwrap_or_default();
-            let ap: rust_decimal::Decimal = ap.parse().unwrap_or_default();
-            total_owed += gt - ap;
+            let gt = super::parse_decimal(&gt, "invoice grand total")?;
+            let ap = super::parse_decimal(&ap, "invoice amount paid")?;
+            total_owed += (gt - ap).max(rust_decimal::Decimal::ZERO);
         }
         Ok(total_owed)
     }

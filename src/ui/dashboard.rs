@@ -3,7 +3,7 @@ use iced::{Center, Element, Fill, Length};
 use rust_decimal::Decimal;
 
 use super::theme;
-use super::widgets::{card, empty_state, hfill, page_header, pill, primary_btn, swatch, vspace};
+use super::widgets::{hfill, page_header, panel, pill, primary_btn, swatch, vspace};
 use crate::app::{App, Message};
 use crate::models::InvoiceStatus;
 use crate::utils::format_currency;
@@ -16,70 +16,76 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut invoiced = Decimal::ZERO;
     let mut collected = Decimal::ZERO;
     let mut outstanding = Decimal::ZERO;
+    let mut issued_count = 0usize;
     for inv in &app.invoices {
         if inv.status == InvoiceStatus::Void {
             continue;
         }
-        invoiced += inv.grand_total;
         collected += inv.amount_paid;
+        if inv.status == InvoiceStatus::Draft {
+            continue;
+        }
+        issued_count += 1;
+        invoiced += inv.grand_total;
         outstanding += inv.balance_due();
     }
     let expenses: Decimal = app.expenses.iter().map(|e| e.amount).sum();
-    let net = collected - expenses;
+    let net = invoiced - expenses;
 
     let header = page_header(
         "Dashboard",
-        "A snapshot of your business at a glance",
-        vec![primary_btn("New invoice", Message::NewInvoice).into()],
+        "a snapshot of your business at a glance",
+        vec![primary_btn("new invoice", Message::NewInvoice).into()],
     );
 
-    let kpis = row![
-        kpi(
-            "Total invoiced",
-            format_currency(invoiced, &currency),
-            theme::Badge::Primary,
-            &format!("{} invoices", app.invoices.len()),
-        ),
-        kpi(
-            "Collected",
-            format_currency(collected, &currency),
-            theme::Badge::Success,
-            &format!("{} payments", app.payments.len()),
-        ),
-        kpi(
-            "Outstanding",
-            format_currency(outstanding, &currency),
-            theme::Badge::Warning,
-            "awaiting payment",
-        ),
-        kpi(
-            "Expenses",
-            format_currency(expenses, &currency),
-            theme::Badge::Danger,
-            &format!("{} records", app.expenses.len()),
-        ),
-    ]
-    .spacing(16)
-    .width(Fill);
+    let kpis = panel(
+        "overview",
+        row![
+            kpi(
+                "total invoiced",
+                format_currency(invoiced, &currency),
+                theme::Badge::Primary,
+                &format!("{} issued", issued_count),
+            ),
+            kpi(
+                "collected",
+                format_currency(collected, &currency),
+                theme::Badge::Success,
+                &format!("{} payments", app.payments.len()),
+            ),
+            kpi(
+                "outstanding",
+                format_currency(outstanding, &currency),
+                theme::Badge::Warning,
+                "awaiting payment",
+            ),
+            kpi(
+                "expenses",
+                format_currency(expenses, &currency),
+                theme::Badge::Danger,
+                &format!("{} records", app.expenses.len()),
+            ),
+        ]
+        .spacing(8),
+    );
 
-    let net_card = card(
+    let net_card = panel(
+        "net profit",
         row![
             column![
-                text("Net profit".to_string())
-                    .size(12)
-                    .style(theme::text_muted),
                 text(format_currency(net, &currency))
-                    .size(26)
+                    .size(theme::sz(28.0))
+                    .font(theme::mono_bold())
                     .style(if net >= Decimal::ZERO {
                         theme::text_success
                     } else {
                         theme::text_danger
                     }),
-                text("collected minus expenses".to_string())
-                    .size(12)
-                    .style(theme::text_muted),
+                text("issued invoices minus expenses")
+                    .size(theme::sz(11.0))
+                    .style(theme::text_faint),
             ]
-            .spacing(4),
+            .spacing(2),
             hfill(),
             swatch(
                 if net >= Decimal::ZERO {
@@ -91,26 +97,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ),
         ]
         .align_y(Center),
-    )
-    .width(Fill);
+    );
 
-    let chart = chart_card(app, &currency);
+    let chart = panel("revenue — last 12 months", chart_body(app));
 
     let bottom = row![
-        container(recent_invoices(app, &currency)).width(Fill),
-        container(top_clients(app, &currency)).width(Fill),
+        panel("recent invoices", recent_invoices(app)),
+        panel("clients by revenue", top_clients(app, &currency)),
     ]
     .spacing(16);
 
     super::page(
         column![
             header,
-            vspace(22),
             kpis,
             vspace(16),
-            net_card,
-            vspace(16),
-            chart,
+            row![
+                container(net_card).width(Fill),
+                container(chart).width(Fill)
+            ]
+            .spacing(16)
+            .align_y(iced::Alignment::Start),
             vspace(16),
             bottom,
             vspace(20),
@@ -128,96 +135,97 @@ fn kpi<'a>(
     container(
         column![
             row![
-                swatch(badge, 9.0),
-                vspace(0.0),
-                text(label.to_string()).size(12).style(theme::text_muted)
+                text(label.to_uppercase())
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
+                hfill(),
+                swatch(badge, 7.0),
             ]
-            .spacing(8)
             .align_y(Center),
-            vspace(4),
-            text(value).size(23).style(theme::text_primary),
-            text(subtitle.to_string()).size(12).style(theme::text_muted),
+            vspace(6),
+            text(value)
+                .size(theme::sz(21.0))
+                .font(theme::mono_bold())
+                .style(theme::text_primary),
+            text(subtitle.to_string())
+                .size(theme::sz(10.0))
+                .style(theme::text_faint),
         ]
-        .spacing(6)
+        .spacing(2)
         .width(Fill),
     )
-    .padding(18)
+    .padding(12)
     .width(Fill)
     .style(theme::card)
     .into()
 }
 
-fn chart_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
-    let body: Element<'_, Message> = if app.revenue.is_empty() {
-        empty_state("No revenue data yet", "Create invoices to see trends here")
+fn chart_body<'a>(app: &App) -> Element<'a, Message> {
+    if app.revenue.is_empty() {
+        return super::widgets::empty_state(
+            "no revenue data yet",
+            "create invoices to see trends here",
+        );
+    }
+
+    let max = app
+        .revenue
+        .iter()
+        .map(|r| r.income.max(r.expenses))
+        .max()
+        .unwrap_or(Decimal::ZERO);
+    let max = if max <= Decimal::ZERO {
+        Decimal::ONE
     } else {
-        let max = app
-            .revenue
-            .iter()
-            .map(|r| r.income.max(r.expenses))
-            .max()
-            .unwrap_or(Decimal::ZERO);
-        let max = if max <= Decimal::ZERO {
-            Decimal::ONE
-        } else {
-            max
-        };
-
-        let mut bars = row![].spacing(18).align_y(iced::Bottom);
-        for point in &app.revenue {
-            let ih = ratio(point.income, max);
-            let eh = ratio(point.expenses, max);
-            let column_widget = column![
-                row![
-                    bar(16.0, ih, theme::Badge::Primary),
-                    bar(16.0, eh, theme::Badge::Warning),
-                ]
-                .spacing(4)
-                .align_y(iced::Bottom),
-                vspace(8),
-                text(month_label(&point.period))
-                    .size(11)
-                    .style(theme::text_muted),
-            ]
-            .align_x(Center)
-            .spacing(0);
-            bars = bars.push(column_widget);
-        }
-
-        let legend = row![
-            swatch(theme::Badge::Primary, 9.0),
-            text("Income".to_string()).size(12).style(theme::text_muted),
-            Space::new().width(14),
-            swatch(theme::Badge::Warning, 9.0),
-            text("Expenses".to_string())
-                .size(12)
-                .style(theme::text_muted),
-        ]
-        .align_y(Center);
-
-        container(
-            column![
-                row![
-                    text("Revenue — last 12 months".to_string())
-                        .size(15)
-                        .style(theme::text_primary),
-                    hfill(),
-                    legend,
-                ]
-                .align_y(Center),
-                vspace(18),
-                container(bars)
-                    .height(Length::Fixed(CHART_H + 34.0))
-                    .align_y(iced::Bottom)
-                    .width(Fill),
-            ]
-            .width(Fill),
-        )
-        .into()
+        max
     };
 
-    let _ = currency;
-    card(body).width(Fill).into()
+    let mut bars = row![].spacing(18).align_y(iced::Bottom);
+    for point in &app.revenue {
+        let ih = ratio(point.income, max);
+        let eh = ratio(point.expenses, max);
+        let column_widget = column![
+            row![
+                bar(16.0, ih, theme::Badge::Primary),
+                bar(16.0, eh, theme::Badge::Warning),
+            ]
+            .spacing(4)
+            .align_y(iced::Bottom),
+            vspace(8),
+            text(month_label(&point.period))
+                .size(theme::sz(10.0))
+                .font(theme::MONO)
+                .style(theme::text_faint),
+        ]
+        .align_x(Center)
+        .spacing(0);
+        bars = bars.push(column_widget);
+    }
+
+    let legend = row![
+        swatch(theme::Badge::Primary, 8.0),
+        text("income")
+            .size(theme::sz(11.0))
+            .style(theme::text_muted),
+        Space::new().width(14),
+        swatch(theme::Badge::Warning, 8.0),
+        text("expenses")
+            .size(theme::sz(11.0))
+            .style(theme::text_muted),
+    ]
+    .align_y(Center);
+
+    column![
+        row![hfill(), legend].align_y(Center),
+        vspace(18),
+        container(bars)
+            .height(Length::Fixed(CHART_H + 34.0))
+            .align_y(iced::Bottom)
+            .width(Fill),
+    ]
+    .width(Fill)
+    .into()
 }
 
 fn bar(size: f32, ratio: f32, badge: theme::Badge) -> Element<'static, Message> {
@@ -236,101 +244,95 @@ fn ratio(value: Decimal, max: Decimal) -> f32 {
     (v / m).clamp(0.0, 1.0)
 }
 
-fn recent_invoices<'a>(app: &App, currency: &str) -> Element<'a, Message> {
-    let mut list = column![].spacing(10);
+fn recent_invoices<'a>(app: &App) -> Element<'a, Message> {
+    let mut list = column![].spacing(6);
     if app.invoices.is_empty() {
-        list = list.push(text("No invoices yet").size(13).style(theme::text_muted));
+        list = list.push(
+            text("no invoices yet")
+                .size(theme::sz(12.0))
+                .style(theme::text_faint),
+        );
     } else {
         for inv in app.invoices.iter().take(5) {
             list = list.push(
-                row![
-                    column![
-                        text(inv.invoice_number.clone())
-                            .size(14)
+                container(
+                    row![
+                        column![
+                            text(inv.invoice_number.clone())
+                                .size(theme::sz(12.0))
+                                .font(theme::MONO)
+                                .style(theme::text_primary),
+                            text(inv.client_name.clone())
+                                .size(theme::sz(11.0))
+                                .style(theme::text_faint),
+                        ]
+                        .spacing(2)
+                        .width(Fill),
+                        text(format_currency(inv.grand_total, &inv.currency))
+                            .size(theme::sz(12.0))
+                            .font(theme::MONO)
                             .style(theme::text_primary),
-                        text(inv.client_name.clone())
-                            .size(12)
-                            .style(theme::text_muted),
+                        pill(inv.status.as_str(), theme::status_badge(inv.status)),
                     ]
-                    .spacing(2)
-                    .width(Fill),
-                    text(format_currency(inv.grand_total, &inv.currency))
-                        .size(14)
-                        .style(theme::text_primary),
-                    pill(inv.status.as_str(), theme::status_badge(inv.status)),
-                ]
-                .spacing(10)
-                .align_y(Center),
+                    .spacing(10)
+                    .align_y(Center),
+                )
+                .style(theme::card)
+                .padding([8, 10])
+                .width(Fill),
             );
         }
     }
-    let _ = currency;
 
-    card(
-        column![
-            text("Recent invoices".to_string())
-                .size(15)
-                .style(theme::text_primary),
-            vspace(14),
-            list,
-        ]
-        .width(Fill),
-    )
-    .width(Fill)
-    .into()
+    list.width(Fill).into()
 }
 
 fn top_clients<'a>(app: &App, currency: &str) -> Element<'a, Message> {
     let mut rows: Vec<_> = app.statements.iter().collect();
     rows.sort_by_key(|s| std::cmp::Reverse(s.total_invoiced));
 
-    let mut list = column![].spacing(10);
+    let mut list = column![].spacing(6);
     if rows.is_empty() {
         list = list.push(
-            text("No client activity yet")
-                .size(13)
-                .style(theme::text_muted),
+            text("no client activity yet")
+                .size(theme::sz(12.0))
+                .style(theme::text_faint),
         );
     } else {
         for s in rows.into_iter().take(5) {
             list = list.push(
-                row![
-                    column![
-                        text(s.client_name.clone())
-                            .size(14)
-                            .style(theme::text_primary),
-                        text(format!("{} invoices", s.invoice_count))
-                            .size(12)
-                            .style(theme::text_muted),
+                container(
+                    row![
+                        column![
+                            text(s.client_name.clone())
+                                .size(theme::sz(12.0))
+                                .style(theme::text_primary),
+                            text(format!("{} invoices", s.invoice_count))
+                                .size(theme::sz(11.0))
+                                .style(theme::text_faint),
+                        ]
+                        .spacing(2)
+                        .width(Fill),
+                        text(format_currency(s.outstanding, currency))
+                            .size(theme::sz(12.0))
+                            .font(theme::MONO)
+                            .style(if s.outstanding > Decimal::ZERO {
+                                theme::text_warning
+                            } else {
+                                theme::text_muted
+                            }),
                     ]
-                    .spacing(2)
-                    .width(Fill),
-                    text(format_currency(s.outstanding, currency))
-                        .size(14)
-                        .style(if s.outstanding > Decimal::ZERO {
-                            theme::text_warning
-                        } else {
-                            theme::text_muted
-                        }),
-                ]
-                .spacing(10)
-                .align_y(Center),
+                    .spacing(10)
+                    .align_y(Center),
+                )
+                .style(theme::card)
+                .padding([8, 10])
+                .width(Fill),
             );
         }
     }
 
-    card(
-        column![
-            text("Clients by revenue".to_string())
-                .size(15)
-                .style(theme::text_primary),
-            vspace(14),
-            list,
-        ]
-        .width(Fill),
-    )
-    .width(Fill)
-    .into()
+    list.width(Fill).into()
 }
 
 fn month_label(period: &str) -> String {

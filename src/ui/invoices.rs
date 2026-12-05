@@ -4,8 +4,8 @@ use rust_decimal::Decimal;
 
 use super::theme;
 use super::widgets::{
-    empty_state, hfill, mini_btn, mini_danger_btn, page_header, pill, primary_btn, table_header,
-    table_row, vspace,
+    empty_state, hfill, mini_btn, mini_danger_btn, page_header, panel, pill, primary_btn,
+    table_header, table_row, vspace,
 };
 use crate::app::{App, Message};
 use crate::models::InvoiceStatus;
@@ -17,15 +17,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let header = page_header(
         "Invoices",
         &format!("{} invoices", app.invoices.len()),
-        vec![primary_btn("New invoice", Message::NewInvoice).into()],
+        vec![primary_btn("new invoice", Message::NewInvoice).into()],
     );
 
     let mut statuses = vec!["All".to_string()];
     statuses.extend(InvoiceStatus::all().iter().map(|s| s.as_str().to_string()));
 
-    let search = text_input("Search by number or client…", &app.invoice_search)
+    let search = text_input("search by number or client…", &app.invoice_search)
         .on_input(Message::InvoiceSearch)
-        .padding([9, 12])
+        .padding([10, 12])
+        .size(theme::sz(13.0))
         .width(340)
         .style(theme::text_input);
 
@@ -34,7 +35,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(app.invoice_status_filter.clone()),
         Message::InvoiceStatusFilter,
     )
-    .padding([9, 12])
+    .padding([10, 12])
+    .text_size(theme::sz(13.0))
     .width(180)
     .style(theme::pick_list)
     .menu_style(theme::pick_menu);
@@ -42,47 +44,60 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let outstanding: Decimal = app
         .filtered_invoices()
         .iter()
+        .filter(|i| i.status != InvoiceStatus::Draft && i.status != InvoiceStatus::Void)
         .map(|i| i.balance_due())
         .sum();
 
-    let toolbar = row![
-        search,
-        filter,
-        hfill(),
-        text(format!(
-            "Outstanding: {}",
-            format_currency(outstanding, &currency)
-        ))
-        .size(14)
-        .style(theme::text_warning),
-    ]
-    .spacing(12)
-    .align_y(Center);
+    let toolbar = panel(
+        "filters",
+        row![
+            search,
+            filter,
+            hfill(),
+            text(format!(
+                "outstanding · {}",
+                format_currency(outstanding, &currency)
+            ))
+            .size(theme::sz(12.0))
+            .font(theme::MONO)
+            .style(theme::text_warning),
+        ]
+        .spacing(12)
+        .align_y(Center),
+    );
 
-    super::page(column![header, vspace(18), toolbar, vspace(14), table_card(app)].width(Fill))
+    super::page(
+        column![
+            header,
+            toolbar,
+            vspace(16),
+            panel("invoices", table_body(app)),
+        ]
+        .width(Fill),
+    )
 }
 
-fn table_card<'a>(app: &App) -> Element<'a, Message> {
+fn table_body<'a>(app: &App) -> Element<'a, Message> {
     let head = table_header(
         row![
-            th("Invoice", 120.0),
-            th("Client", Fill),
-            th("Date", 120.0),
-            th("Due", 120.0),
-            th("Status", 120.0),
-            th_right("Total", 130.0),
-            th_right("Balance", 130.0),
-            th("", 260.0),
+            th("invoice", 120.0),
+            th("client", Fill),
+            th("date", 100.0),
+            th("due", 100.0),
+            th("status", 100.0),
+            th_right("total", 110.0),
+            th_right("balance", 110.0),
+            th("", 230.0),
         ]
         .spacing(12),
     );
 
-    let mut body = column![].spacing(0);
+    let mut body = column![].spacing(6);
     let invoices = app.filtered_invoices();
     if invoices.is_empty() {
         body = body.push(empty_state(
-            "No invoices yet",
-            "Create your first invoice to get paid",
+            "no invoices yet",
+            "create your first invoice to get paid",
         ));
     } else {
         for inv in invoices {
@@ -95,52 +110,55 @@ fn table_card<'a>(app: &App) -> Element<'a, Message> {
             let content = row![
                 container(
                     text(inv.invoice_number.clone())
-                        .size(13)
+                        .size(theme::sz(12.0))
+                        .font(theme::MONO)
                         .style(theme::text_accent)
                 )
                 .width(120.0),
                 container(
                     text(inv.client_name.clone())
-                        .size(14)
+                        .size(theme::sz(12.0))
                         .style(theme::text_primary)
                 )
                 .width(Fill),
                 container(
                     text(inv.invoice_date.to_string())
-                        .size(13)
+                        .size(theme::sz(12.0))
                         .style(theme::text_muted)
                 )
-                .width(120.0),
-                container(text(due).size(13).style(theme::text_muted)).width(120.0),
-                container(pill(inv.status.as_str(), theme::status_badge(inv.status))).width(120.0),
+                .width(100.0),
+                container(text(due).size(theme::sz(12.0)).style(theme::text_muted)).width(100.0),
+                container(pill(inv.status.as_str(), theme::status_badge(inv.status))).width(100.0),
                 container(
                     text(format_currency(inv.grand_total, &inv.currency))
-                        .size(13)
+                        .size(theme::sz(12.0))
+                        .font(theme::MONO)
                         .style(theme::text_primary)
                 )
-                .width(130.0)
+                .width(110.0)
                 .align_x(Right),
                 container(
                     text(format_currency(inv.balance_due(), &inv.currency))
-                        .size(13)
+                        .size(theme::sz(12.0))
+                        .font(theme::MONO)
                         .style(if inv.balance_due() > Decimal::ZERO {
                             theme::text_warning
                         } else {
                             theme::text_success
                         })
                 )
-                .width(130.0)
+                .width(110.0)
                 .align_x(Right),
                 container(
                     row![
-                        mini_btn("Pay", Message::OpenPayments(id)),
-                        mini_btn("PDF", Message::ExportInvoicePdf(id)),
-                        mini_btn("Edit", Message::EditInvoice(id)),
-                        mini_danger_btn("Delete", Message::AskDeleteInvoice(id)),
+                        mini_btn("pay", Message::OpenPayments(id)),
+                        mini_btn("pdf", Message::ExportInvoicePdf(id)),
+                        mini_btn("edit", Message::EditInvoice(id)),
+                        mini_danger_btn("rm", Message::AskDeleteInvoice(id)),
                     ]
                     .spacing(6)
                 )
-                .width(260.0),
+                .width(230.0),
             ]
             .spacing(12)
             .align_y(Center);
@@ -149,21 +167,28 @@ fn table_card<'a>(app: &App) -> Element<'a, Message> {
         }
     }
 
-    container(column![head, body].width(Fill))
-        .width(Fill)
-        .style(theme::card)
-        .into()
+    column![head, vspace(6), body].width(Fill).into()
 }
 
 fn th<'a>(label: &str, width: impl Into<iced::Length>) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .into()
 }
 
 fn th_right<'a>(label: &str, width: f32) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .align_x(Right)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .align_x(Right)
+    .into()
 }

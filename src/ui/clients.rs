@@ -3,7 +3,7 @@ use iced::{Center, Element, Fill, Right};
 
 use super::theme;
 use super::widgets::{
-    empty_state, hfill, mini_btn, mini_danger_btn, page_header, primary_btn, selectable_row,
+    empty_state, hfill, mini_btn, mini_danger_btn, page_header, panel, primary_btn, selectable_row,
     table_header, vspace,
 };
 use crate::app::{App, Message};
@@ -15,40 +15,47 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let header = page_header(
         "Clients",
         &format!("{} saved clients", app.clients.len()),
-        vec![primary_btn("New client", Message::NewClient).into()],
+        vec![primary_btn("new client", Message::NewClient).into()],
     );
 
-    let search = text_input("Search by name, email or phone…", &app.client_search)
+    let search = text_input("search by name, email or phone…", &app.client_search)
         .on_input(Message::ClientSearch)
-        .padding([9, 12])
+        .padding([10, 12])
+        .size(theme::sz(13.0))
         .width(360)
         .style(theme::text_input);
 
-    let toolbar = row![search, hfill()].align_y(Center);
+    let toolbar = panel("search", row![search, hfill()].align_y(Center));
 
-    let table = table_card(app, &currency);
-
-    super::page(column![header, vspace(18), toolbar, vspace(14), table].width(Fill))
+    super::page(
+        column![
+            header,
+            toolbar,
+            vspace(16),
+            panel("clients", table_body(app, &currency)),
+        ]
+        .width(Fill),
+    )
 }
 
-fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
+fn table_body<'a>(app: &App, currency: &str) -> Element<'a, Message> {
     let head = table_header(
         row![
-            th("Name", Fill),
-            th("Email", Fill),
-            th("Phone", 170.0),
-            th_right("Outstanding", 160.0),
+            th("name", Fill),
+            th("email", Fill),
+            th("phone", 170.0),
+            th_right("outstanding", 160.0),
             th("", 150.0),
         ]
         .spacing(12),
     );
 
-    let mut body = column![].spacing(0);
+    let mut body = column![].spacing(6);
     let clients = app.filtered_clients();
     if clients.is_empty() {
         body = body.push(empty_state(
-            "No clients yet",
-            "Add your first client to start invoicing",
+            "no clients yet",
+            "add your first client to start invoicing",
         ));
     } else {
         for c in clients {
@@ -61,14 +68,19 @@ fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
                 .unwrap_or(Decimal::ZERO);
 
             let content = row![
-                container(text(c.name.clone()).size(14).style(theme::text_primary)).width(Fill),
+                container(
+                    text(c.name.clone())
+                        .size(theme::sz(12.0))
+                        .style(theme::text_primary)
+                )
+                .width(Fill),
                 container(
                     text(if c.email.is_empty() {
                         "—".to_string()
                     } else {
                         c.email.clone()
                     })
-                    .size(13)
+                    .size(theme::sz(12.0))
                     .style(theme::text_muted)
                 )
                 .width(Fill),
@@ -78,23 +90,26 @@ fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
                     } else {
                         c.phone.clone()
                     })
-                    .size(13)
+                    .size(theme::sz(12.0))
                     .style(theme::text_muted)
                 )
                 .width(170.0),
-                container(text(format_currency(outstanding, currency)).size(13).style(
-                    if outstanding > Decimal::ZERO {
-                        theme::text_warning
-                    } else {
-                        theme::text_muted
-                    }
-                ))
+                container(
+                    text(format_currency(outstanding, currency))
+                        .size(theme::sz(12.0))
+                        .font(theme::MONO)
+                        .style(if outstanding > Decimal::ZERO {
+                            theme::text_warning
+                        } else {
+                            theme::text_muted
+                        })
+                )
                 .width(160.0)
                 .align_x(Right),
                 container(
                     row![
-                        mini_btn("Edit", Message::EditClient(id)),
-                        mini_danger_btn("Delete", Message::AskDeleteClient(id)),
+                        mini_btn("edit", Message::EditClient(id)),
+                        mini_danger_btn("rm", Message::AskDeleteClient(id)),
                     ]
                     .spacing(6)
                 )
@@ -107,21 +122,28 @@ fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
         }
     }
 
-    container(column![head, body].width(Fill))
-        .width(Fill)
-        .style(theme::card)
-        .into()
+    column![head, vspace(6), body].width(Fill).into()
 }
 
 fn th<'a>(label: &str, width: impl Into<iced::Length>) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .into()
 }
 
 fn th_right<'a>(label: &str, width: f32) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .align_x(Right)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .align_x(Right)
+    .into()
 }

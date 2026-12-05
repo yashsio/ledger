@@ -1,6 +1,6 @@
 [package]
 name = "ledger"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "A polished desktop accounting and invoicing application built with iced"
 license = "GPL-3.0-only"
@@ -28,7 +28,7 @@ iced = { version = "0.14", default-features = false, features = [
     "smol",
     "crisp",
 ] }
-rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 rust_decimal = { version = "1.36", features = ["serde"] }
 rust_decimal_macros = "1.36"
 serde = { version = "1", features = ["derive"] }
@@ -36,12 +36,14 @@ serde_json = "1"
 aes-gcm = "0.10"
 base64 = "0.22"
 rand = "0.8"
-printpdf = { version = "0.8", features = ["png", "jpeg"] }
+printpdf = { version = "0.11.0", default-features = false, features = ["png", "jpeg"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 directories = "6"
 rfd = "0.15"
 qrcode = { version = "0.14", default-features = false }
+zeroize = "1"
+toml = "1"
 
 [profile.release]
 opt-level = 3

@@ -55,7 +55,7 @@
 
         ledger = rustPlatform.buildRustPackage {
           pname = "ledger";
-          version = "0.2.1";
+          version = "0.3.0";
           src = src;
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper pkgs.librsvg pkgs.perl ];
@@ -86,7 +86,7 @@
 
         checks."windows-cross-check" = rustPlatform.buildRustPackage {
           pname = "ledger-windows-cross-check";
-          version = "0.2.1";
+          version = "0.3.0";
           src = src;
           cargoLock.lockFile = ./Cargo.lock;
           doCheck = false;

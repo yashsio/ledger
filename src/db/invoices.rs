@@ -1,12 +1,16 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::str::FromStr;
 
 use super::{Database, DbError, Result};
 use crate::models::{DiscountType, Invoice, InvoiceLine, InvoiceStatus};
 
 impl Database {
     pub fn insert_invoice(&self, inv: &Invoice) -> Result<i64> {
+        if inv.status == InvoiceStatus::Paid && !inv.is_fully_paid() {
+            return Err(DbError::Parse(
+                "an invoice can only be marked Paid when the full total has been paid".to_string(),
+            ));
+        }
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO invoices (client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
@@ -65,6 +69,35 @@ impl Database {
     pub fn update_invoice(&self, inv: &Invoice) -> Result<()> {
         let invoice_id = inv.id.ok_or(DbError::NotFound)?;
         let tx = self.conn.unchecked_transaction()?;
+        // Payment rows are authoritative when present. Fall back to the
+        // recorded amount for legacy/manual data that predates payment rows.
+        let recorded_payments = super::payments::paid_total(&tx, invoice_id)?;
+        let amount_paid = if recorded_payments > Decimal::ZERO {
+            recorded_payments
+        } else {
+            inv.amount_paid
+        };
+        if inv.status != InvoiceStatus::Void && amount_paid > inv.grand_total {
+            return Err(DbError::Parse(format!(
+                "invoice total cannot be less than the amount already paid ({amount_paid})"
+            )));
+        }
+        // If a paid invoice is edited so its total now exceeds the recorded
+        // payments, it is no longer fully paid. Reopen it instead of leaving a
+        // "Paid" invoice with a balance that outstanding reports would hide.
+        let mut status = super::invoice_status::status_after_edit(
+            inv.status,
+            amount_paid,
+            inv.grand_total,
+            inv.due_date,
+            chrono::Local::now().date_naive(),
+        );
+        if status != InvoiceStatus::Void
+            && inv.grand_total > Decimal::ZERO
+            && amount_paid >= inv.grand_total
+        {
+            status = InvoiceStatus::Paid;
+        }
         tx.execute(
             "UPDATE invoices SET client_id=?1, client_name=?2, client_address=?3, client_tax_id=?4,
              invoice_date=?5, due_date=?6, reference=?7, notes=?8, currency=?9,
@@ -85,8 +118,8 @@ impl Database {
                 inv.discount_type.as_str(),
                 inv.tax_rate.to_string(),
                 inv.tax_name,
-                inv.status.as_str(),
-                inv.amount_paid.to_string(),
+                status.as_str(),
+                amount_paid.to_string(),
                 inv.subtotal.to_string(),
                 inv.discount_amount.to_string(),
                 inv.tax_amount.to_string(),
@@ -110,6 +143,13 @@ impl Database {
                     line.rate.to_string(),
                     line.total.to_string(),
                 ],
+            )?;
+        }
+        // A manual status change supersedes any remembered pre-payment state.
+        if status != InvoiceStatus::Paid {
+            tx.execute(
+                "UPDATE invoices SET status_before_paid = '' WHERE id = ?1",
+                [invoice_id],
             )?;
         }
         super::audit::log_tx(
@@ -162,25 +202,6 @@ impl Database {
         Ok(result)
     }
 
-    pub fn get_invoices_by_status(&self, status: InvoiceStatus) -> Result<Vec<Invoice>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
-             invoice_number, reference, notes, currency, discount_rate, discount_type,
-             tax_rate, tax_name, status, amount_paid, sub_total, discount_amount,
-             tax_amount, grand_total
-             FROM invoices WHERE status = ?1
-             ORDER BY invoice_date DESC, id DESC",
-        )?;
-        let rows = stmt.query_map([status.as_str()], |row| self.row_to_invoice(row))?;
-        let mut result = Vec::new();
-        for row in rows {
-            let mut inv = row?;
-            inv.lines = self.get_invoice_lines(inv.id.unwrap_or(0))?;
-            result.push(inv);
-        }
-        Ok(result)
-    }
-
     pub fn get_invoice(&self, id: i64) -> Result<Invoice> {
         let mut stmt = self.conn.prepare(
             "SELECT id, client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
@@ -214,17 +235,17 @@ impl Database {
             reference: row.get(8)?,
             notes: row.get(9)?,
             currency: row.get(10)?,
-            discount_rate: Decimal::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
+            discount_rate: super::decimal_cell(row, 11, "invoice discount rate")?,
             discount_type: DiscountType::from_str(&row.get::<_, String>(12)?),
-            tax_rate: Decimal::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
+            tax_rate: super::decimal_cell(row, 13, "invoice tax rate")?,
             tax_name: row.get(14)?,
             status: InvoiceStatus::from_str(&row.get::<_, String>(15)?),
-            amount_paid: Decimal::from_str(&row.get::<_, String>(16)?).unwrap_or_default(),
+            amount_paid: super::decimal_cell(row, 16, "invoice amount paid")?,
             lines: Vec::new(),
-            subtotal: Decimal::from_str(&row.get::<_, String>(17)?).unwrap_or_default(),
-            discount_amount: Decimal::from_str(&row.get::<_, String>(18)?).unwrap_or_default(),
-            tax_amount: Decimal::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
-            grand_total: Decimal::from_str(&row.get::<_, String>(20)?).unwrap_or_default(),
+            subtotal: super::decimal_cell(row, 17, "invoice subtotal")?,
+            discount_amount: super::decimal_cell(row, 18, "invoice discount amount")?,
+            tax_amount: super::decimal_cell(row, 19, "invoice tax amount")?,
+            grand_total: super::decimal_cell(row, 20, "invoice grand total")?,
         };
         Ok(inv)
     }
@@ -238,9 +259,9 @@ impl Database {
                 id: row.get(0)?,
                 item_id: row.get(1)?,
                 description: row.get(2)?,
-                qty: Decimal::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
-                rate: Decimal::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
-                total: Decimal::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                qty: super::decimal_cell(row, 3, "invoice line quantity")?,
+                rate: super::decimal_cell(row, 4, "invoice line rate")?,
+                total: super::decimal_cell(row, 5, "invoice line total")?,
             })
         })?;
         let mut result = Vec::new();
@@ -251,25 +272,28 @@ impl Database {
     }
 
     pub fn next_invoice_number(&self) -> Result<String> {
-        let max_num: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT invoice_number FROM invoices ORDER BY id DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-
-        let next = match max_num {
-            Some(num) => {
-                let n: i64 = num
-                    .strip_prefix("INV-")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                n + 1
+        // Look at every invoice, not just the most recent row: a custom or
+        // non-`INV-` number must not hide the highest existing `INV-N` suffix.
+        let mut stmt = self.conn.prepare("SELECT invoice_number FROM invoices")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut max = 0i64;
+        for row in rows {
+            let number = row?;
+            if let Some(suffix) = number.strip_prefix("INV-") {
+                if let Ok(n) = suffix.parse::<i64>() {
+                    max = max.max(n);
+                }
             }
-            None => 1,
-        };
-        Ok(format!("INV-{:03}", next))
+        }
+        Ok(format!("INV-{:03}", max.saturating_add(1)))
+    }
+
+    /// Mark issued invoices whose due date has passed as overdue.
+    pub fn mark_overdue(&self, today: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE invoices SET status = 'Overdue'
+             WHERE status = 'Sent' AND due_date != '' AND due_date < ?1",
+            [today],
+        )?)
     }
 }

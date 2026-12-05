@@ -1,5 +1,6 @@
+use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
-use std::str::FromStr;
+use std::collections::HashMap;
 
 use super::{Database, Result};
 
@@ -8,7 +9,6 @@ pub struct ProfitLossReport {
     pub total_income: Decimal,
     pub total_expenses: Decimal,
     pub net_profit: Decimal,
-    pub income_by_item: Vec<(String, Decimal)>,
     pub expenses_by_category: Vec<(String, Decimal)>,
     pub currency: String,
 }
@@ -21,7 +21,7 @@ pub struct OutstandingInvoice {
     pub grand_total: Decimal,
     pub amount_paid: Decimal,
     pub balance_due: Decimal,
-    pub due_date: Option<chrono::NaiveDate>,
+    pub due_date: Option<NaiveDate>,
     pub days_overdue: i64,
     pub status: String,
 }
@@ -44,69 +44,68 @@ pub struct ClientStatement {
     pub invoice_count: i64,
 }
 
+/// Parse a money column stored as a decimal string.
+fn money(value: &str, field: &str) -> Result<Decimal> {
+    super::parse_decimal(value, field)
+}
+
 impl Database {
     pub fn get_profit_loss(&self, start: &str, end: &str) -> Result<ProfitLossReport> {
-        // Invoice income
-        let total_income: Decimal = self.conn.query_row(
-            "SELECT COALESCE(SUM(CAST(grand_total AS REAL)), 0) FROM invoices
-             WHERE status != 'Void' AND invoice_date >= ?1 AND invoice_date <= ?2",
-            rusqlite::params![start, end],
-            |row| {
-                let v: f64 = row.get(0)?;
-                Ok(Decimal::from_str(&format!("{:.2}", v)).unwrap_or_default())
-            },
-        )?;
+        // Aggregate in Decimal space: the columns are decimal strings, and
+        // routing them through SQLite REAL loses exactness and forces an
+        // arbitrary two-decimal rounding step. Draft invoices have not been
+        // issued yet and must not count as income.
+        let total_income = {
+            let mut stmt = self.conn.prepare(
+                "SELECT grand_total FROM invoices
+                 WHERE status NOT IN ('Draft', 'Void')
+                   AND invoice_date >= ?1 AND invoice_date <= ?2",
+            )?;
+            let rows =
+                stmt.query_map(rusqlite::params![start, end], |row| row.get::<_, String>(0))?;
+            let mut total = Decimal::ZERO;
+            for row in rows {
+                total += money(&row?, "invoice grand total")?;
+            }
+            total
+        };
 
-        // Expense total
-        let total_expenses: Decimal = self.conn.query_row(
-            "SELECT COALESCE(SUM(CAST(amount AS REAL)), 0) FROM expenses
-             WHERE date >= ?1 AND date <= ?2",
-            rusqlite::params![start, end],
-            |row| {
-                let v: f64 = row.get(0)?;
-                Ok(Decimal::from_str(&format!("{:.2}", v)).unwrap_or_default())
-            },
-        )?;
-
-        // Income by item (from invoice lines)
-        let mut stmt = self.conn.prepare(
-            "SELECT il.description, SUM(CAST(il.total AS REAL)) as item_total
-             FROM invoice_lines il
-             JOIN invoices i ON il.invoice_id = i.id
-             WHERE i.status != 'Void' AND i.invoice_date >= ?1 AND i.invoice_date <= ?2
-             GROUP BY il.description ORDER BY item_total DESC",
-        )?;
-        let income_by_item: Vec<(String, Decimal)> = stmt
-            .query_map(rusqlite::params![start, end], |row| {
-                Ok((
-                    row.get(0)?,
-                    Decimal::from_str(&format!("{:.2}", row.get::<_, f64>(1)?)).unwrap_or_default(),
-                ))
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
+        let total_expenses = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT amount FROM expenses WHERE date >= ?1 AND date <= ?2")?;
+            let rows =
+                stmt.query_map(rusqlite::params![start, end], |row| row.get::<_, String>(0))?;
+            let mut total = Decimal::ZERO;
+            for row in rows {
+                total += money(&row?, "expense amount")?;
+            }
+            total
+        };
 
         // Expenses by category
-        let mut stmt = self.conn.prepare(
-            "SELECT category, SUM(CAST(amount AS REAL)) as cat_total
-             FROM expenses WHERE date >= ?1 AND date <= ?2
-             GROUP BY category ORDER BY cat_total DESC",
-        )?;
-        let expenses_by_category: Vec<(String, Decimal)> = stmt
-            .query_map(rusqlite::params![start, end], |row| {
-                Ok((
-                    row.get(0)?,
-                    Decimal::from_str(&format!("{:.2}", row.get::<_, f64>(1)?)).unwrap_or_default(),
-                ))
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
+        let expenses_by_category = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT category, amount FROM expenses WHERE date >= ?1 AND date <= ?2")?;
+            let rows = stmt.query_map(rusqlite::params![start, end], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut totals: HashMap<String, Decimal> = HashMap::new();
+            for row in rows {
+                let (category, amount) = row?;
+                *totals.entry(category).or_insert(Decimal::ZERO) +=
+                    money(&amount, "expense amount")?;
+            }
+            let mut totals: Vec<(String, Decimal)> = totals.into_iter().collect();
+            totals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            totals
+        };
 
         Ok(ProfitLossReport {
             total_income,
             total_expenses,
             net_profit: total_income - total_expenses,
-            income_by_item,
             expenses_by_category,
             currency: String::new(),
         })
@@ -114,38 +113,30 @@ impl Database {
 
     pub fn get_outstanding_invoices(&self) -> Result<Vec<OutstandingInvoice>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, invoice_number, client_name, grand_total, amount_paid, due_date, status,
-             CAST(grand_total AS REAL) - CAST(amount_paid AS REAL) as balance
+            "SELECT id, invoice_number, client_name, grand_total, amount_paid, due_date, status
              FROM invoices
-             WHERE status NOT IN ('Paid', 'Void')
+             WHERE status NOT IN ('Draft', 'Void')
              ORDER BY due_date ASC",
         )?;
         let today = chrono::Local::now().date_naive();
         let rows = stmt.query_map([], |row| {
             let due_str: String = row.get(5)?;
             let due_date = NaiveDate::parse_from_str(&due_str, "%Y-%m-%d").ok();
-            let grand_total: Decimal =
-                Decimal::from_str(&row.get::<_, String>(3)?).unwrap_or_default();
-            let amount_paid: Decimal =
-                Decimal::from_str(&row.get::<_, String>(4)?).unwrap_or_default();
-            let balance: Decimal =
-                Decimal::from_str(&format!("{:.2}", row.get::<_, f64>(7)?)).unwrap_or_default();
+            let grand_total = super::decimal_cell(row, 3, "invoice grand total")?;
+            let amount_paid = super::decimal_cell(row, 4, "invoice amount paid")?;
+            let balance_due = (grand_total - amount_paid).max(Decimal::ZERO);
             let status_str: String = row.get(6)?;
-            let days_overdue =
-                if status_str == "Overdue" || (due_date.is_some() && due_date.unwrap() < today) {
-                    today
-                        .signed_duration_since(due_date.unwrap_or(today))
-                        .num_days()
-                } else {
-                    0
-                };
+            let days_overdue = due_date
+                .filter(|due| *due < today)
+                .map(|due| today.signed_duration_since(due).num_days())
+                .unwrap_or(0);
             Ok(OutstandingInvoice {
                 id: row.get(0)?,
                 invoice_number: row.get(1)?,
                 client_name: row.get(2)?,
                 grand_total,
                 amount_paid,
-                balance_due: balance,
+                balance_due,
                 due_date,
                 days_overdue,
                 status: status_str,
@@ -153,59 +144,72 @@ impl Database {
         })?;
         let mut result = Vec::new();
         for row in rows {
-            result.push(row?);
+            let invoice = row?;
+            // A fully paid invoice whose stored status has not caught up yet
+            // is not outstanding.
+            if invoice.balance_due > Decimal::ZERO {
+                result.push(invoice);
+            }
         }
         Ok(result)
     }
 
     pub fn get_revenue_by_month(&self, months: i64) -> Result<Vec<RevenueByPeriod>> {
+        let months = months.max(1);
         let end = chrono::Local::now().date_naive();
-        let start = end - chrono::Duration::days(months * 30);
+        // Start at the first day of the month `months - 1` months ago so the
+        // chart covers whole calendar months rather than an arbitrary 30-day
+        // span.
+        let first_of_month = end.with_day(1).unwrap_or(end);
+        let start = first_of_month
+            .checked_sub_months(chrono::Months::new((months - 1) as u32))
+            .unwrap_or(first_of_month);
 
-        let mut stmt = self.conn.prepare(
-            "SELECT strftime('%Y-%m', invoice_date) as month,
-                    SUM(CASE WHEN status != 'Void' THEN CAST(grand_total AS REAL) ELSE 0 END) as income
-             FROM invoices WHERE invoice_date >= ?1
-             GROUP BY month ORDER BY month",
-        )?;
-        let invoice_data: std::collections::HashMap<String, Decimal> = stmt
-            .query_map([start.to_string()], |row| {
+        let mut income: HashMap<String, Decimal> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT strftime('%Y-%m', invoice_date), grand_total, status
+                 FROM invoices WHERE invoice_date >= ?1",
+            )?;
+            let rows = stmt.query_map([start.to_string()], |row| {
                 Ok((
-                    row.get(0)?,
-                    Decimal::from_str(&format!("{:.2}", row.get::<_, f64>(1)?)).unwrap_or_default(),
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
                 ))
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
+            })?;
+            for row in rows {
+                let (month, total, status) = row?;
+                if status != "Void" && status != "Draft" {
+                    *income.entry(month).or_insert(Decimal::ZERO) +=
+                        money(&total, "invoice grand total")?;
+                }
+            }
+        }
 
-        let mut stmt = self.conn.prepare(
-            "SELECT strftime('%Y-%m', date) as month,
-                    SUM(CAST(amount AS REAL)) as expenses
-             FROM expenses WHERE date >= ?1
-             GROUP BY month ORDER BY month",
-        )?;
-        let expense_data: std::collections::HashMap<String, Decimal> = stmt
-            .query_map([start.to_string()], |row| {
-                Ok((
-                    row.get(0)?,
-                    Decimal::from_str(&format!("{:.2}", row.get::<_, f64>(1)?)).unwrap_or_default(),
-                ))
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
+        let mut expenses: HashMap<String, Decimal> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT strftime('%Y-%m', date), amount
+                 FROM expenses WHERE date >= ?1",
+            )?;
+            let rows = stmt.query_map([start.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (month, total) = row?;
+                *expenses.entry(month).or_insert(Decimal::ZERO) += money(&total, "expense amount")?;
+            }
+        }
 
-        let mut all_months: Vec<String> = invoice_data
-            .keys()
-            .chain(expense_data.keys())
-            .cloned()
-            .collect();
+        let mut all_months: Vec<String> = income.keys().chain(expenses.keys()).cloned().collect();
         all_months.sort();
         all_months.dedup();
 
         let mut result = Vec::new();
         for month in all_months {
-            let income = invoice_data.get(&month).copied().unwrap_or_default();
-            let expenses = expense_data.get(&month).copied().unwrap_or_default();
+            let income = income.get(&month).copied().unwrap_or_default();
+            let expenses = expenses.get(&month).copied().unwrap_or_default();
             result.push(RevenueByPeriod {
                 period: month,
                 income,
@@ -219,35 +223,53 @@ impl Database {
 
     pub fn get_client_statements(&self) -> Result<Vec<ClientStatement>> {
         let mut stmt = self.conn.prepare(
-            "SELECT c.id, c.name,
-                    COALESCE(SUM(CAST(i.grand_total AS REAL)), 0) as total_invoiced,
-                    COALESCE(SUM(CAST(i.amount_paid AS REAL)), 0) as total_paid,
-                    COUNT(i.id) as invoice_count
+            "SELECT c.id, c.name, i.grand_total, i.amount_paid
              FROM clients c
-             LEFT JOIN invoices i ON c.id = i.client_id AND i.status != 'Void'
-             GROUP BY c.id
-             ORDER BY total_invoiced DESC",
+             LEFT JOIN invoices i
+                ON c.id = i.client_id AND i.status NOT IN ('Draft', 'Void')
+             ORDER BY c.name",
         )?;
         let rows = stmt.query_map([], |row| {
-            let total_invoiced: Decimal =
-                Decimal::from_str(&format!("{:.2}", row.get::<_, f64>(2)?)).unwrap_or_default();
-            let total_paid: Decimal =
-                Decimal::from_str(&format!("{:.2}", row.get::<_, f64>(3)?)).unwrap_or_default();
-            Ok(ClientStatement {
-                client_id: row.get(0)?,
-                client_name: row.get(1)?,
-                total_invoiced,
-                total_paid,
-                outstanding: total_invoiced - total_paid,
-                invoice_count: row.get(4)?,
-            })
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
         })?;
-        let mut result = Vec::new();
+
+        let mut statements: Vec<ClientStatement> = Vec::new();
+        let mut index: HashMap<i64, usize> = HashMap::new();
         for row in rows {
-            result.push(row?);
+            let (client_id, client_name, grand_total, amount_paid) = row?;
+            let idx = *index.entry(client_id).or_insert_with(|| {
+                statements.push(ClientStatement {
+                    client_id,
+                    client_name: client_name.clone(),
+                    total_invoiced: Decimal::ZERO,
+                    total_paid: Decimal::ZERO,
+                    outstanding: Decimal::ZERO,
+                    invoice_count: 0,
+                });
+                statements.len() - 1
+            });
+            if let Some(grand_total) = grand_total {
+                let grand_total = money(&grand_total, "invoice grand total")?;
+                let amount_paid = amount_paid
+                    .map(|value| money(&value, "invoice amount paid"))
+                    .transpose()?
+                    .unwrap_or_default();
+                statements[idx].total_invoiced += grand_total;
+                statements[idx].total_paid += amount_paid;
+                statements[idx].invoice_count += 1;
+            }
         }
-        Ok(result)
+
+        for statement in &mut statements {
+            statement.outstanding =
+                (statement.total_invoiced - statement.total_paid).max(Decimal::ZERO);
+        }
+
+        Ok(statements)
     }
 }
-
-use chrono::NaiveDate;

@@ -25,6 +25,7 @@ CREATE TABLE clients (
     email       TEXT NOT NULL DEFAULT '',
     phone       TEXT NOT NULL DEFAULT '',
     address     TEXT NOT NULL DEFAULT '',
+    tax_id      TEXT NOT NULL DEFAULT '',
     notes       TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT (date('now'))
 );
@@ -46,6 +47,8 @@ CREATE TABLE invoices (
     client_id       INTEGER REFERENCES clients(id) ON DELETE SET NULL,
     client_name     TEXT NOT NULL DEFAULT '',
     client_address  TEXT NOT NULL DEFAULT '',
+    client_tax_id   TEXT NOT NULL DEFAULT '',
+    reference       TEXT NOT NULL DEFAULT '',
     invoice_date    TEXT NOT NULL,
     due_date        TEXT NOT NULL DEFAULT '',
     invoice_number  TEXT NOT NULL UNIQUE,
@@ -56,6 +59,7 @@ CREATE TABLE invoices (
     tax_rate        TEXT NOT NULL DEFAULT '0',
     tax_name        TEXT NOT NULL DEFAULT 'Tax',
     status          TEXT NOT NULL DEFAULT 'Draft',
+    status_before_paid TEXT NOT NULL DEFAULT '',
     amount_paid     TEXT NOT NULL DEFAULT '0',
     sub_total       TEXT NOT NULL DEFAULT '0',
     discount_amount TEXT NOT NULL DEFAULT '0',
@@ -119,9 +123,10 @@ round trips without floating-point drift.
 
 ## Schema versioning
 
-The schema version is stored in `PRAGMA user_version`. Migrations run on open.
-A database with a newer version than the running build is refused rather than
-opened with older code.
+The schema version is stored in `PRAGMA user_version`. Migrations run on open,
+and the current version is `3`. A database with a newer version than the running
+build is refused rather than opened with older code, both at startup and when
+validating a file for restore.
 
 ## Audit log
 
@@ -138,18 +143,28 @@ Manual snapshots, JSON export, and restore are available under
 
 Restore performs these steps:
 
-1. Validate the selected file with `PRAGMA integrity_check`.
-2. Confirm that it contains Ledger tables.
+1. Refuse the live database path itself as a restore source.
+2. Validate the selected file read-only: `PRAGMA integrity_check`, schema
+   version, and the presence of Ledger tables.
 3. Write a `pre-restore` snapshot of the live database.
-4. Replace the database file and remove stale `-wal` and `-shm` sidecars.
-5. Reopen the database with the current key, if encryption is enabled.
+4. Copy the selected file into the data directory so the chosen backup is not
+   consumed, and remove stale `-wal` and `-shm` sidecars.
+5. Move the live file aside, install the staged copy, and reopen it with the
+   current key, if encryption is enabled.
+6. If the replacement cannot be opened, put the original file back and report
+   the error. The previous file is only deleted after a successful open.
 
 ## Encryption
 
 Encryption uses SQLCipher. When enabled, the plaintext database is exported with
-`sqlcipher_export`, verified, and swapped in. The passphrase is held in memory
-for the session and is never written to disk. Existing plaintext snapshots are
-re-encrypted during the migration.
+`sqlcipher_export`, verified, and swapped in. The passphrase is held in
+zeroizing memory for the session and is never written to disk. Existing
+plaintext snapshots are re-encrypted during the migration; any snapshot that
+cannot be rewritten is reported to the user instead of failing silently.
+
+Changing the passphrase exports and verifies a new encrypted copy, prepares the
+new recovery file first, then swaps the database and snapshots. A failure before
+the swap leaves the old passphrase and recovery file valid.
 
 A recovery key protects against a forgotten passphrase. Ledger stores an
 AES-256-GCM wrap of the passphrase in `recovery.key` (mode `0600`) and shows the

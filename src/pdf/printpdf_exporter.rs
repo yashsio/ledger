@@ -2,7 +2,6 @@ use std::path::Path;
 
 use printpdf::*;
 use rust_decimal::Decimal;
-use std::sync::OnceLock;
 
 use super::exporter::{PdfExporter, PdfResult};
 use crate::models::{DiscountType, Invoice, InvoiceLine, InvoiceStatus, Settings};
@@ -18,19 +17,20 @@ impl PdfExporter for PrintPdfExporter {
         output_path: &Path,
     ) -> PdfResult<()> {
         let mut doc = PdfDocument::new(&invoice.invoice_number);
-        let fonts = fonts();
-        doc.resources
-            .fonts
-            .map
-            .insert(font_id(FontFace::Regular), fonts.regular.clone());
-        doc.resources
-            .fonts
-            .map
-            .insert(font_id(FontFace::Bold), fonts.bold.clone());
-        doc.resources
-            .fonts
-            .map
-            .insert(font_id(FontFace::Italic), fonts.italic.clone());
+        with_fonts(|fonts| {
+            doc.resources.fonts.map.insert(
+                font_id(FontFace::Regular),
+                PdfFont::new(fonts.regular.clone()),
+            );
+            doc.resources
+                .fonts
+                .map
+                .insert(font_id(FontFace::Bold), PdfFont::new(fonts.bold.clone()));
+            doc.resources.fonts.map.insert(
+                font_id(FontFace::Italic),
+                PdfFont::new(fonts.italic.clone()),
+            );
+        });
         let logo = load_logo(&mut doc, settings);
         doc.metadata.info.document_title = format!("Invoice {}", invoice.invoice_number);
         let pages = layout_pages(invoice, settings, logo);
@@ -57,9 +57,20 @@ impl PdfExporter for PrintPdfExporter {
         crate::utils::restrict_dir(dir);
 
         let mut warnings = Vec::new();
-        let mut file = std::fs::File::create(output_path)?;
+        // Write to a sibling temp file first so a crash or full disk cannot
+        // leave a truncated PDF where the previous export used to be.
+        let temp = output_path.with_extension("pdf.tmp");
+        let mut file = std::fs::File::create(&temp)?;
         doc.save_writer(&mut file, &PdfSaveOptions::default(), &mut warnings);
+        file.sync_all()?;
         drop(file);
+        crate::utils::restrict_file(&temp);
+        std::fs::rename(&temp, output_path).or_else(|_| {
+            // Windows cannot rename over an existing file.
+            let _ = std::fs::remove_file(output_path);
+            std::fs::copy(&temp, output_path)?;
+            std::fs::remove_file(&temp)
+        })?;
         crate::utils::restrict_file(output_path);
         Ok(())
     }
@@ -160,18 +171,25 @@ struct Fonts {
     italic: ParsedFont,
 }
 
-struct FontStore(Fonts);
+thread_local! {
+    // `ParsedFont` holds `Rc` tables, so it is deliberately neither `Send` nor
+    // `Sync`. A thread-local cache keeps one copy per thread without unsafe
+    // cross-thread sharing.
+    static FONTS: std::cell::OnceCell<Fonts> = const { std::cell::OnceCell::new() };
+}
 
-// `ParsedFont` contains reference-counted font tables that are not `Sync` by
-// default, but the embedded fonts are immutable after loading and only ever
-// read, so sharing them across the single rendering thread is sound.
-unsafe impl Sync for FontStore {}
-unsafe impl Send for FontStore {}
+fn with_fonts<R>(f: impl FnOnce(&Fonts) -> R) -> R {
+    FONTS.with(|cell| f(cell.get_or_init(load_fonts)))
+}
 
-static FONTS: OnceLock<FontStore> = OnceLock::new();
-
-fn fonts() -> &'static Fonts {
-    &FONTS.get_or_init(|| FontStore(load_fonts())).0
+fn with_parsed_font<R>(face: FontFace, f: impl FnOnce(&ParsedFont) -> R) -> R {
+    with_fonts(|fonts| {
+        f(match face {
+            FontFace::Regular => &fonts.regular,
+            FontFace::Bold => &fonts.bold,
+            FontFace::Italic => &fonts.italic,
+        })
+    })
 }
 
 fn load_fonts() -> Fonts {
@@ -207,15 +225,6 @@ fn font_id(face: FontFace) -> FontId {
         FontFace::Bold => "ledger-bold".to_string(),
         FontFace::Italic => "ledger-italic".to_string(),
     })
-}
-
-fn parsed_font(face: FontFace) -> &'static ParsedFont {
-    let fonts = fonts();
-    match face {
-        FontFace::Regular => &fonts.regular,
-        FontFace::Bold => &fonts.bold,
-        FontFace::Italic => &fonts.italic,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -295,16 +304,15 @@ fn draw_text(text: &str, size: f32, x: f32, y: f32, font: FontFace, fill: Color)
     vec![
         Op::StartTextSection,
         Op::SetFillColor { col: fill },
-        Op::SetFontSize {
+        Op::SetFont {
+            font: PdfFontHandle::External(id.clone()),
             size: Pt(size),
-            font: id.clone(),
         },
         Op::SetTextCursor {
             pos: Point::new(Mm(x), Mm(y)),
         },
-        Op::WriteText {
+        Op::ShowText {
             items: vec![TextItem::Text(text.to_string())],
-            font: id,
         },
         Op::EndTextSection,
     ]
@@ -327,19 +335,20 @@ fn draw_text_right(
 // ---------------------------------------------------------------------------
 
 fn text_width(text: &str, size: f32, font: FontFace) -> f32 {
-    let parsed = parsed_font(font);
-    let upem = parsed.font_metrics.units_per_em as f32;
-    let units: f32 = text
-        .chars()
-        .map(|c| {
-            parsed
-                .lookup_glyph_index(c as u32)
-                .and_then(|gid| parsed.get_glyph_size(gid).map(|(w, _)| w.max(0) as f32))
-                .unwrap_or(upem * 0.5)
-        })
-        .sum();
+    with_parsed_font(font, |parsed| {
+        let upem = parsed.pdf_font_metrics.units_per_em as f32;
+        let units: f32 = text
+            .chars()
+            .map(|c| {
+                parsed
+                    .lookup_glyph_index(c as u32)
+                    .and_then(|gid| parsed.get_glyph_width(gid).map(|w| w as f32))
+                    .unwrap_or(upem * 0.5)
+            })
+            .sum();
 
-    units / upem * size * MM_PER_PT
+        units / upem * size * MM_PER_PT
+    })
 }
 
 fn wrap_text(text: &str, max_width: f32, size: f32, font: FontFace) -> Vec<String> {
@@ -418,7 +427,7 @@ fn status_badge(invoice: &Invoice) -> (&'static str, Color) {
     if invoice.status == InvoiceStatus::Void {
         return ("VOID", slate());
     }
-    if invoice.status == InvoiceStatus::Paid || invoice.is_fully_paid() {
+    if invoice.is_fully_paid() {
         return ("PAID", green());
     }
     if invoice.status == InvoiceStatus::Overdue {
@@ -428,7 +437,7 @@ fn status_badge(invoice: &Invoice) -> (&'static str, Color) {
         return ("PARTIALLY PAID", amber());
     }
     match invoice.status {
-        InvoiceStatus::Sent => ("SENT", accent()),
+        InvoiceStatus::Sent | InvoiceStatus::Paid => ("SENT", accent()),
         _ => ("DRAFT", slate()),
     }
 }
@@ -1467,6 +1476,20 @@ mod tests {
 
         invoice.status = InvoiceStatus::Void;
         assert_eq!(status_badge(&invoice).0, "VOID");
+    }
+
+    #[test]
+    fn zero_total_or_underpaid_invoice_is_not_marked_paid() {
+        let mut invoice = Invoice::new(
+            "INV-EMPTY".to_string(),
+            "$".to_string(),
+            Decimal::ZERO,
+            "Tax".to_string(),
+        );
+        assert_eq!(status_badge(&invoice).0, "DRAFT");
+
+        invoice.status = InvoiceStatus::Paid;
+        assert_eq!(status_badge(&invoice).0, "SENT");
     }
 
     #[test]

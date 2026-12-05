@@ -1,53 +1,62 @@
-use iced::widget::{button, column, container, text, Space};
-use iced::{Element, Fill};
+use iced::widget::{button, column, container, row, text, Space};
+use iced::{Element, Fill, Length};
 
 use super::theme;
 use crate::app::{App, Message, Screen};
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let mut nav = column![].spacing(2).width(Fill);
+    let mut nav = column![].spacing(6).width(Fill);
     for screen in Screen::all() {
         nav = nav.push(nav_item(app, screen));
     }
 
     let company = if app.settings.company_name.trim().is_empty() {
-        "Your company".to_string()
+        "local first · accounting · invoice".to_string()
     } else {
         app.settings.company_name.clone()
     };
 
-    let brand = column![
-        text("Ledger").size(18).style(theme::text_sidebar),
-        text(company).size(12).style(theme::text_sidebar_muted),
+    let zoom = column![
+        text("ZOOM")
+            .size(theme::sz(10.0))
+            .style(theme::text_sidebar_muted),
+        row![
+            btn_tiny("−", Message::ZoomOut),
+            text(format!("{}%", app.zoom))
+                .size(theme::sz(11.0))
+                .style(theme::text_muted),
+            btn_tiny("+", Message::ZoomIn),
+            btn_tiny("reset", Message::ZoomReset),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center),
     ]
-    .spacing(3);
-
-    let theme_toggle = button(
-        text(if app.dark_mode {
-            "Light mode"
-        } else {
-            "Dark mode"
-        })
-        .size(13),
-    )
-    .on_press(Message::ToggleTheme)
-    .width(Fill)
-    .padding([9, 12])
-    .style(|t, status| theme::nav_button(t, status, false));
+    .spacing(6);
 
     container(
         column![
-            container(brand).padding(iced::Padding::new(22.0).left(18.0).right(18.0).bottom(16.0)),
-            container(hdivider())
-                .padding(iced::Padding::new(4.0).left(12.0).right(12.0).bottom(12.0)),
-            container(nav).padding([8, 10]),
+            text("LEDGER")
+                .size(theme::sz(20.0))
+                .font(theme::mono_bold())
+                .style(theme::text_brand),
+            text(company)
+                .size(theme::sz(10.0))
+                .style(theme::text_sidebar_muted),
+            Space::new().height(Length::Fixed(18.0)),
+            nav,
             Space::new().height(Fill),
-            container(theme_toggle).padding([10, 12]),
+            zoom,
+            Space::new().height(Length::Fixed(12.0)),
+            text("Tip: You can customise the theme with prefs.toml, checkout path in settings")
+                .size(theme::sz(10.0))
+                .style(theme::text_sidebar_muted),
         ]
-        .width(Fill)
-        .height(Fill),
+        .spacing(6)
+        .padding(16),
     )
-    .width(232)
+    .width(Length::Fixed(
+        (210.0 * theme::zoom_percent() as f32 / 100.0).clamp(210.0, 360.0),
+    ))
     .height(Fill)
     .style(theme::sidebar)
     .into()
@@ -55,18 +64,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn nav_item(app: &App, screen: Screen) -> Element<'_, Message> {
     let selected = app.screen == screen;
-    button(text(screen.title().to_string()).size(14))
-        .on_press(Message::Navigate(screen))
-        .width(Fill)
-        .padding([9, 12])
-        .style(move |t, status| theme::nav_button(t, status, selected))
-        .into()
+    button(
+        text(screen.title().to_lowercase())
+            .size(theme::sz(13.0))
+            .font(theme::MONO),
+    )
+    .on_press(Message::Navigate(screen))
+    .width(Fill)
+    .padding([10, 14])
+    .style(move |t, status| theme::nav_button(t, status, selected))
+    .into()
 }
 
-fn hdivider<'a>() -> Element<'a, Message> {
-    container(Space::new().height(1))
-        .width(Fill)
-        .height(1)
-        .style(theme::sidebar_divider)
+fn btn_tiny<'a>(label: &'static str, msg: Message) -> Element<'a, Message> {
+    button(text(label).size(theme::sz(11.0)).font(theme::MONO))
+        .on_press(msg)
+        .padding([6, 12])
+        .style(theme::ghost_button)
         .into()
 }

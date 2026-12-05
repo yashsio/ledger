@@ -3,8 +3,8 @@ use iced::{Center, Element, Fill, Right};
 
 use super::theme;
 use super::widgets::{
-    empty_state, hfill, mini_btn, mini_danger_btn, page_header, pill, primary_btn, selectable_row,
-    table_header, vspace,
+    empty_state, hfill, mini_btn, mini_danger_btn, page_header, panel, pill, primary_btn,
+    selectable_row, table_header, vspace,
 };
 use crate::app::{App, Message};
 use crate::utils::format_currency;
@@ -14,48 +14,48 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let header = page_header(
         "Items & Services",
         &format!("{} catalog entries", app.items.len()),
-        vec![primary_btn("New item", Message::NewItem).into()],
+        vec![primary_btn("new item", Message::NewItem).into()],
     );
 
-    let search = text_input("Search items…", &app.item_search)
+    let search = text_input("search items…", &app.item_search)
         .on_input(Message::ItemSearch)
-        .padding([9, 12])
+        .padding([10, 12])
+        .size(theme::sz(13.0))
         .width(360)
         .style(theme::text_input);
 
-    let toolbar = row![search, hfill()].align_y(Center);
+    let toolbar = panel("search", row![search, hfill()].align_y(Center));
 
     super::page(
         column![
             header,
-            vspace(18),
             toolbar,
-            vspace(14),
-            table_card(app, &currency)
+            vspace(16),
+            panel("catalog", table_body(app, &currency)),
         ]
         .width(Fill),
     )
 }
 
-fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
+fn table_body<'a>(app: &App, currency: &str) -> Element<'a, Message> {
     let head = table_header(
         row![
-            th("Item", Fill),
-            th_right("Unit price", 150.0),
-            th_right("Tax %", 100.0),
-            th("Unit", 110.0),
-            th("Status", 120.0),
+            th("item", Fill),
+            th_right("unit price", 150.0),
+            th_right("tax %", 100.0),
+            th("unit", 110.0),
+            th("status", 120.0),
             th("", 150.0),
         ]
         .spacing(12),
     );
 
-    let mut body = column![].spacing(0);
+    let mut body = column![].spacing(6);
     let items = app.filtered_items();
     if items.is_empty() {
         body = body.push(empty_state(
-            "No items yet",
-            "Add products or services you bill for",
+            "no items yet",
+            "add products or services you bill for",
         ));
     } else {
         for item in items {
@@ -65,35 +65,43 @@ fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
             let content = row![
                 container(
                     column![
-                        text(item.name.clone()).size(14).style(theme::text_primary),
+                        text(item.name.clone())
+                            .size(theme::sz(12.0))
+                            .style(theme::text_primary),
                         text(if item.description.is_empty() {
                             "—".to_string()
                         } else {
                             item.description.clone()
                         })
-                        .size(12)
-                        .style(theme::text_muted),
+                        .size(theme::sz(11.0))
+                        .style(theme::text_faint),
                     ]
                     .spacing(2)
                 )
                 .width(Fill),
                 container(
                     text(format_currency(item.unit_price, currency))
-                        .size(13)
+                        .size(theme::sz(12.0))
+                        .font(theme::MONO)
                         .style(theme::text_primary)
                 )
                 .width(150.0)
                 .align_x(Right),
                 container(
                     text(format!("{}%", item.tax_rate))
-                        .size(13)
+                        .size(theme::sz(12.0))
                         .style(theme::text_muted)
                 )
                 .width(100.0)
                 .align_x(Right),
-                container(text(item.unit.clone()).size(13).style(theme::text_muted)).width(110.0),
+                container(
+                    text(item.unit.clone())
+                        .size(theme::sz(12.0))
+                        .style(theme::text_muted)
+                )
+                .width(110.0),
                 container(pill(
-                    if item.is_active { "Active" } else { "Inactive" },
+                    if item.is_active { "active" } else { "inactive" },
                     if item.is_active {
                         theme::Badge::Success
                     } else {
@@ -103,8 +111,8 @@ fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
                 .width(120.0),
                 container(
                     row![
-                        mini_btn("Edit", Message::EditItem(id)),
-                        mini_danger_btn("Delete", Message::AskDeleteItem(id)),
+                        mini_btn("edit", Message::EditItem(id)),
+                        mini_danger_btn("rm", Message::AskDeleteItem(id)),
                     ]
                     .spacing(6)
                 )
@@ -117,21 +125,28 @@ fn table_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
         }
     }
 
-    container(column![head, body].width(Fill))
-        .width(Fill)
-        .style(theme::card)
-        .into()
+    column![head, vspace(6), body].width(Fill).into()
 }
 
 fn th<'a>(label: &str, width: impl Into<iced::Length>) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .into()
 }
 
 fn th_right<'a>(label: &str, width: f32) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .align_x(Right)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .align_x(Right)
+    .into()
 }

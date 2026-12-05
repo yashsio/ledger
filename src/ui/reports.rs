@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 
 use super::theme;
 use super::widgets::{
-    card, empty_state, hfill, mini_btn, page_header, table_header, table_row, vspace,
+    empty_state, hfill, mini_btn, page_header, panel, table_header, table_row, vspace,
 };
 use crate::app::{App, Message, RangePreset};
 use crate::utils::format_currency;
@@ -14,8 +14,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let header = page_header(
         "Reports",
-        "Financial performance and outstanding balances",
-        vec![],
+        "financial performance and outstanding balances",
+        vec![
+            mini_btn("export p&l", Message::ExportProfitLossCsv).into(),
+            mini_btn("export outstanding", Message::ExportOutstandingCsv).into(),
+        ],
     );
 
     let presets = row![
@@ -27,50 +30,59 @@ pub fn view(app: &App) -> Element<'_, Message> {
         preset_button(app, RangePreset::AllTime),
         preset_button(app, RangePreset::Custom),
     ]
-    .spacing(8);
+    .spacing(6);
 
     let start = text_input("YYYY-MM-DD", &app.range_start)
         .on_input(Message::SetReportStart)
         .padding([8, 12])
+        .size(theme::sz(12.0))
         .width(150)
         .style(theme::text_input);
     let end = text_input("YYYY-MM-DD", &app.range_end)
         .on_input(Message::SetReportEnd)
         .padding([8, 12])
+        .size(theme::sz(12.0))
         .width(150)
         .style(theme::text_input);
 
-    let controls = row![
-        presets,
-        hfill(),
-        text("From".to_string()).size(12).style(theme::text_muted),
-        start,
-        text("To".to_string()).size(12).style(theme::text_muted),
-        end,
-    ]
-    .spacing(10)
-    .align_y(Center);
-
-    let pl = profit_loss_card(app, &currency);
-    let breakdown = breakdown_card(app, &currency);
-    let outstanding = outstanding_card(app, &currency);
-    let statements = statements_card(app, &currency);
+    let controls = panel(
+        "range",
+        column![
+            presets,
+            vspace(10),
+            row![
+                text("from")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
+                start,
+                text("to")
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
+                end,
+                hfill(),
+            ]
+            .spacing(10)
+            .align_y(Center),
+        ]
+        .width(Fill),
+    );
 
     super::page(
         column![
             header,
-            vspace(18),
             controls,
-            vspace(18),
-            pl,
+            vspace(16),
+            profit_loss_card(app, &currency),
             vspace(16),
             row![
-                container(breakdown).width(Fill),
-                container(outstanding).width(Fill),
+                container(breakdown_card(app, &currency)).width(Fill),
+                container(outstanding_card(app, &currency)).width(Fill),
             ]
             .spacing(16),
             vspace(16),
-            statements,
+            statements_card(app, &currency),
             vspace(20),
         ]
         .width(Fill),
@@ -79,127 +91,127 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn preset_button<'a>(app: &App, preset: RangePreset) -> Element<'a, Message> {
     let selected = app.range == preset;
-    button(text(preset.label().to_string()).size(13))
-        .on_press(Message::SetRange(preset))
-        .padding([8, 12])
-        .style(move |t, status| theme::segment_button(t, status, selected))
-        .into()
+    button(
+        text(preset.label().to_lowercase())
+            .size(theme::sz(12.0))
+            .font(theme::MONO),
+    )
+    .on_press(Message::SetRange(preset))
+    .padding([7, 12])
+    .style(move |t, status| theme::segment_button(t, status, selected))
+    .into()
 }
 
 fn profit_loss_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
     let Some(pl) = app.profit_loss.as_ref() else {
-        return card(empty_state("No data", "Adjust the date range")).into();
+        return panel(
+            "profit & loss",
+            empty_state("no data", "adjust the date range"),
+        )
+        .into();
     };
 
     let cell = |label: &str, value: String, badge: theme::Badge| {
         container(
             column![
-                text(label.to_string()).size(12).style(theme::text_muted),
+                text(label.to_uppercase())
+                    .size(theme::sz(10.0))
+                    .font(theme::MONO)
+                    .style(theme::text_faint),
                 text(value)
-                    .size(24)
+                    .size(theme::sz(24.0))
+                    .font(theme::mono_bold())
                     .style(move |t| theme::text_badge(t, badge)),
             ]
             .spacing(6),
         )
+        .style(theme::card)
+        .padding([12, 14])
         .width(Fill)
     };
 
-    card(
-        column![
-            row![
-                text("Profit & Loss".to_string())
-                    .size(15)
-                    .style(theme::text_primary),
-                hfill(),
-                mini_btn("Export CSV", Message::ExportProfitLossCsv),
-            ]
-            .align_y(Center),
-            vspace(18),
-            row![
-                cell(
-                    "Income",
-                    format_currency(pl.total_income, currency),
-                    theme::Badge::Primary
-                ),
-                cell(
-                    "Expenses",
-                    format_currency(pl.total_expenses, currency),
+    panel(
+        "profit & loss",
+        row![
+            cell(
+                "income",
+                format_currency(pl.total_income, currency),
+                theme::Badge::Primary
+            ),
+            cell(
+                "expenses",
+                format_currency(pl.total_expenses, currency),
+                theme::Badge::Danger
+            ),
+            cell(
+                "net profit",
+                format_currency(pl.net_profit, currency),
+                if pl.net_profit >= Decimal::ZERO {
+                    theme::Badge::Success
+                } else {
                     theme::Badge::Danger
-                ),
-                cell(
-                    "Net profit",
-                    format_currency(pl.net_profit, currency),
-                    if pl.net_profit >= Decimal::ZERO {
-                        theme::Badge::Success
-                    } else {
-                        theme::Badge::Danger
-                    }
-                ),
-            ]
-            .spacing(20),
+                }
+            ),
         ]
-        .width(Fill),
+        .spacing(8),
     )
     .width(Fill)
     .into()
 }
 
 fn breakdown_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
-    let mut list = column![].spacing(10);
+    let mut list = column![].spacing(6);
     match app.profit_loss.as_ref() {
         Some(pl) if !pl.expenses_by_category.is_empty() => {
             for (category, amount) in pl.expenses_by_category.iter().take(8) {
                 list = list.push(
-                    row![
-                        text(category.clone())
-                            .size(13)
-                            .style(theme::text_primary)
-                            .width(Fill),
-                        text(format_currency(*amount, currency))
-                            .size(13)
-                            .style(theme::text_danger),
-                    ]
-                    .align_y(Center),
+                    container(
+                        row![
+                            text(category.clone())
+                                .size(theme::sz(12.0))
+                                .style(theme::text_primary)
+                                .width(Fill),
+                            text(format_currency(*amount, currency))
+                                .size(theme::sz(12.0))
+                                .font(theme::MONO)
+                                .style(theme::text_danger),
+                        ]
+                        .align_y(Center),
+                    )
+                    .style(theme::card)
+                    .padding([7, 10])
+                    .width(Fill),
                 );
             }
         }
         _ => {
             list = list.push(
-                text("No expenses in range")
-                    .size(13)
-                    .style(theme::text_muted),
+                text("no expenses in range")
+                    .size(theme::sz(12.0))
+                    .style(theme::text_faint),
             );
         }
     }
 
-    card(
-        column![
-            text("Expenses by category".to_string())
-                .size(15)
-                .style(theme::text_primary),
-            vspace(14),
-            list,
-        ]
-        .width(Fill),
-    )
-    .width(Fill)
-    .into()
+    panel("expenses by category", list.width(Fill))
+        .width(Fill)
+        .into()
 }
 
 fn outstanding_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
-    let mut list = column![].spacing(0);
+    let mut list = column![].spacing(6);
     if app.outstanding.is_empty() {
         list = list.push(
-            text("Nothing outstanding 🎉")
-                .size(13)
-                .style(theme::text_muted),
+            text("nothing outstanding")
+                .size(theme::sz(12.0))
+                .style(theme::text_faint),
         );
     } else {
         list = list.push(table_header(
             row![
-                th("Invoice", 110.0),
-                th("Client", Fill),
-                th_right("Balance", 120.0),
+                th("invoice", 100.0),
+                th("client", Fill),
+                th_right("balance", 110.0),
             ]
             .spacing(10),
         ));
@@ -208,22 +220,24 @@ fn outstanding_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
                 row![
                     container(
                         text(o.invoice_number.clone())
-                            .size(13)
+                            .size(theme::sz(12.0))
+                            .font(theme::MONO)
                             .style(theme::text_accent)
                     )
-                    .width(110.0),
+                    .width(100.0),
                     container(
                         text(o.client_name.clone())
-                            .size(13)
+                            .size(theme::sz(12.0))
                             .style(theme::text_primary)
                     )
                     .width(Fill),
                     container(
                         text(format_currency(o.balance_due, currency))
-                            .size(13)
+                            .size(theme::sz(12.0))
+                            .font(theme::MONO)
                             .style(theme::text_warning)
                     )
-                    .width(120.0)
+                    .width(110.0)
                     .align_x(Right),
                 ]
                 .spacing(10)
@@ -232,42 +246,28 @@ fn outstanding_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
         }
     }
 
-    column![card(
-        column![
-            row![
-                text("Outstanding invoices".to_string())
-                    .size(15)
-                    .style(theme::text_primary),
-                hfill(),
-                mini_btn("Export CSV", Message::ExportOutstandingCsv),
-            ]
-            .align_y(Center),
-            vspace(14),
-            list,
-        ]
-        .width(Fill),
-    )
-    .width(Fill),]
-    .into()
+    panel("outstanding invoices", list.width(Fill))
+        .width(Fill)
+        .into()
 }
 
 fn statements_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
     let mut body = column![table_header(
         row![
-            th("Client", Fill),
-            th_right("Invoices", 110.0),
-            th_right("Invoiced", 140.0),
-            th_right("Paid", 140.0),
-            th_right("Outstanding", 140.0),
+            th("client", Fill),
+            th_right("invoices", 110.0),
+            th_right("invoiced", 140.0),
+            th_right("paid", 140.0),
+            th_right("outstanding", 140.0),
         ]
         .spacing(12),
     ),]
-    .spacing(0);
+    .spacing(6);
 
     if app.statements.is_empty() {
         body = body.push(empty_state(
-            "No client statements",
-            "Client activity will appear here",
+            "no client statements",
+            "client activity will appear here",
         ));
     } else {
         for s in &app.statements {
@@ -275,34 +275,37 @@ fn statements_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
                 row![
                     container(
                         text(s.client_name.clone())
-                            .size(13)
+                            .size(theme::sz(12.0))
                             .style(theme::text_primary)
                     )
                     .width(Fill),
                     container(
                         text(s.invoice_count.to_string())
-                            .size(13)
+                            .size(theme::sz(12.0))
                             .style(theme::text_muted)
                     )
                     .width(110.0)
                     .align_x(Right),
                     container(
                         text(format_currency(s.total_invoiced, currency))
-                            .size(13)
+                            .size(theme::sz(12.0))
+                            .font(theme::MONO)
                             .style(theme::text_primary)
                     )
                     .width(140.0)
                     .align_x(Right),
                     container(
                         text(format_currency(s.total_paid, currency))
-                            .size(13)
+                            .size(theme::sz(12.0))
+                            .font(theme::MONO)
                             .style(theme::text_success)
                     )
                     .width(140.0)
                     .align_x(Right),
                     container(
                         text(format_currency(s.outstanding, currency))
-                            .size(13)
+                            .size(theme::sz(12.0))
+                            .font(theme::MONO)
                             .style(if s.outstanding > Decimal::ZERO {
                                 theme::text_warning
                             } else {
@@ -318,35 +321,41 @@ fn statements_card<'a>(app: &App, currency: &str) -> Element<'a, Message> {
         }
     }
 
-    container(
+    panel(
+        "client statements",
         column![
-            row![
-                text("Client statements".to_string())
-                    .size(15)
-                    .style(theme::text_primary),
-                hfill(),
-                mini_btn("Export CSV", Message::ExportClientStatementsCsv),
-            ]
-            .align_y(Center),
-            vspace(14),
             body,
+            vspace(10),
+            row![
+                hfill(),
+                mini_btn("export csv", Message::ExportClientStatementsCsv)
+            ],
         ]
         .width(Fill),
     )
     .width(Fill)
-    .style(theme::card)
     .into()
 }
 
 fn th<'a>(label: &str, width: impl Into<iced::Length>) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .into()
 }
 
 fn th_right<'a>(label: &str, width: f32) -> Element<'a, Message> {
-    container(text(label.to_string()).size(11).style(theme::text_muted))
-        .width(width)
-        .align_x(Right)
-        .into()
+    container(
+        text(label.to_uppercase())
+            .size(theme::sz(10.0))
+            .font(theme::MONO)
+            .style(theme::text_faint),
+    )
+    .width(width)
+    .align_x(Right)
+    .into()
 }
