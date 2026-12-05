@@ -428,7 +428,7 @@ fn status_badge(invoice: &Invoice) -> (&'static str, Color) {
     if invoice.status == InvoiceStatus::Void {
         return ("VOID", slate());
     }
-    if invoice.status == InvoiceStatus::Paid || invoice.is_fully_paid() {
+    if invoice.is_fully_paid() {
         return ("PAID", green());
     }
     if invoice.status == InvoiceStatus::Overdue {
@@ -438,7 +438,7 @@ fn status_badge(invoice: &Invoice) -> (&'static str, Color) {
         return ("PARTIALLY PAID", amber());
     }
     match invoice.status {
-        InvoiceStatus::Sent => ("SENT", accent()),
+        InvoiceStatus::Sent | InvoiceStatus::Paid => ("SENT", accent()),
         _ => ("DRAFT", slate()),
     }
 }
@@ -1477,6 +1477,20 @@ mod tests {
 
         invoice.status = InvoiceStatus::Void;
         assert_eq!(status_badge(&invoice).0, "VOID");
+    }
+
+    #[test]
+    fn zero_total_or_underpaid_invoice_is_not_marked_paid() {
+        let mut invoice = Invoice::new(
+            "INV-EMPTY".to_string(),
+            "$".to_string(),
+            Decimal::ZERO,
+            "Tax".to_string(),
+        );
+        assert_eq!(status_badge(&invoice).0, "DRAFT");
+
+        invoice.status = InvoiceStatus::Paid;
+        assert_eq!(status_badge(&invoice).0, "SENT");
     }
 
     #[test]

@@ -1,10 +1,16 @@
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 
 use super::{Database, DbError, Result};
 use crate::models::{DiscountType, Invoice, InvoiceLine, InvoiceStatus};
 
 impl Database {
     pub fn insert_invoice(&self, inv: &Invoice) -> Result<i64> {
+        if inv.status == InvoiceStatus::Paid && !inv.is_fully_paid() {
+            return Err(DbError::Parse(
+                "an invoice can only be marked Paid when the full total has been paid".to_string(),
+            ));
+        }
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO invoices (client_id, client_name, client_address, client_tax_id, invoice_date, due_date,
@@ -62,17 +68,36 @@ impl Database {
 
     pub fn update_invoice(&self, inv: &Invoice) -> Result<()> {
         let invoice_id = inv.id.ok_or(DbError::NotFound)?;
+        let tx = self.conn.unchecked_transaction()?;
+        // Payment rows are authoritative when present. Fall back to the
+        // recorded amount for legacy/manual data that predates payment rows.
+        let recorded_payments = super::payments::paid_total(&tx, invoice_id)?;
+        let amount_paid = if recorded_payments > Decimal::ZERO {
+            recorded_payments
+        } else {
+            inv.amount_paid
+        };
+        if inv.status != InvoiceStatus::Void && amount_paid > inv.grand_total {
+            return Err(DbError::Parse(format!(
+                "invoice total cannot be less than the amount already paid ({amount_paid})"
+            )));
+        }
         // If a paid invoice is edited so its total now exceeds the recorded
         // payments, it is no longer fully paid. Reopen it instead of leaving a
         // "Paid" invoice with a balance that outstanding reports would hide.
-        let status = super::invoice_status::status_after_edit(
+        let mut status = super::invoice_status::status_after_edit(
             inv.status,
-            inv.amount_paid,
+            amount_paid,
             inv.grand_total,
             inv.due_date,
             chrono::Local::now().date_naive(),
         );
-        let tx = self.conn.unchecked_transaction()?;
+        if status != InvoiceStatus::Void
+            && inv.grand_total > Decimal::ZERO
+            && amount_paid >= inv.grand_total
+        {
+            status = InvoiceStatus::Paid;
+        }
         tx.execute(
             "UPDATE invoices SET client_id=?1, client_name=?2, client_address=?3, client_tax_id=?4,
              invoice_date=?5, due_date=?6, reference=?7, notes=?8, currency=?9,
@@ -94,7 +119,7 @@ impl Database {
                 inv.tax_rate.to_string(),
                 inv.tax_name,
                 status.as_str(),
-                inv.amount_paid.to_string(),
+                amount_paid.to_string(),
                 inv.subtotal.to_string(),
                 inv.discount_amount.to_string(),
                 inv.tax_amount.to_string(),

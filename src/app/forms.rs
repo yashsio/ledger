@@ -377,6 +377,23 @@ impl InvoiceEditor {
             return Err("Flat discount cannot exceed the subtotal".to_string());
         }
 
+        // A brand-new invoice has no payment rows yet, so it cannot honestly
+        // be marked Paid. Existing invoices are reopened automatically by the
+        // database when their total grows past the recorded payments.
+        if self.id.is_none() && self.status == InvoiceStatus::Void {
+            return Err(
+                "A new invoice cannot be created as Void. Save it first, then void it.".to_string(),
+            );
+        }
+        if self.id.is_none()
+            && self.status == InvoiceStatus::Paid
+            && !self.to_invoice().is_fully_paid()
+        {
+            return Err(
+                "Record a payment before marking a new invoice Paid, or choose Sent.".to_string(),
+            );
+        }
+
         Ok(())
     }
 }

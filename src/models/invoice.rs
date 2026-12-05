@@ -209,7 +209,7 @@ impl Invoice {
     }
 
     pub fn is_fully_paid(&self) -> bool {
-        self.amount_paid >= self.grand_total
+        self.grand_total > Decimal::ZERO && self.amount_paid >= self.grand_total
     }
 }
 
@@ -359,6 +359,13 @@ mod tests {
 
         inv.amount_paid = Decimal::from(150);
         assert!(inv.is_fully_paid());
+    }
+
+    #[test]
+    fn test_zero_total_invoice_is_not_fully_paid() {
+        let inv = make_invoice(Decimal::ZERO, "Tax");
+        assert_eq!(inv.grand_total, Decimal::ZERO);
+        assert!(!inv.is_fully_paid());
     }
 
     #[test]
