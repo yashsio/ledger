@@ -126,31 +126,35 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
         END;",
     )?;
 
-    // Migration: add amount_paid to existing invoices if missing
-    let has_amount_paid: bool = conn
-        .prepare("PRAGMA table_info(invoices)")
-        .and_then(|mut stmt| {
-            let rows = stmt.query_map([], |row| {
-                let name: String = row.get(1)?;
-                Ok(name)
-            })?;
-            for row in rows {
-                if row? == "amount_paid" {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
-        .unwrap_or(false);
+    // Migration: add columns that older releases may be missing. Running
+    // `ensure_column` for each one (rather than a single conditional batch)
+    // keeps partially migrated databases recoverable and surfaces failures.
+    ensure_column(
+        conn,
+        "invoices",
+        "amount_paid",
+        "amount_paid TEXT NOT NULL DEFAULT '0'",
+    )?;
+    ensure_column(
+        conn,
+        "invoices",
+        "client_id",
+        "client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL",
+    )?;
+    ensure_column(
+        conn,
+        "invoices",
+        "status",
+        "status TEXT NOT NULL DEFAULT 'Draft'",
+    )?;
 
-    if !has_amount_paid {
-        conn.execute_batch(
-            "ALTER TABLE invoices ADD COLUMN amount_paid TEXT NOT NULL DEFAULT '0';
-             ALTER TABLE invoices ADD COLUMN client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;
-             ALTER TABLE invoices ADD COLUMN status TEXT NOT NULL DEFAULT 'Unpaid';",
-        )
-        .ok();
-    }
+    // Older migrations wrote an invalid 'Unpaid' status. Normalise it (and any
+    // other unknown value) to Draft so reports and editors see a real state.
+    conn.execute(
+        "UPDATE invoices SET status = 'Draft'
+         WHERE status NOT IN ('Draft', 'Sent', 'Paid', 'Overdue', 'Void')",
+        [],
+    )?;
 
     // Migration: richer contact, tax, and reference details on existing DBs.
     ensure_column(conn, "clients", "tax_id", "tax_id TEXT NOT NULL DEFAULT ''")?;
