@@ -18,18 +18,18 @@ impl PdfExporter for PrintPdfExporter {
     ) -> PdfResult<()> {
         let mut doc = PdfDocument::new(&invoice.invoice_number);
         with_fonts(|fonts| {
+            doc.resources.fonts.map.insert(
+                font_id(FontFace::Regular),
+                PdfFont::new(fonts.regular.clone()),
+            );
             doc.resources
                 .fonts
                 .map
-                .insert(font_id(FontFace::Regular), fonts.regular.clone());
-            doc.resources
-                .fonts
-                .map
-                .insert(font_id(FontFace::Bold), fonts.bold.clone());
-            doc.resources
-                .fonts
-                .map
-                .insert(font_id(FontFace::Italic), fonts.italic.clone());
+                .insert(font_id(FontFace::Bold), PdfFont::new(fonts.bold.clone()));
+            doc.resources.fonts.map.insert(
+                font_id(FontFace::Italic),
+                PdfFont::new(fonts.italic.clone()),
+            );
         });
         let logo = load_logo(&mut doc, settings);
         doc.metadata.info.document_title = format!("Invoice {}", invoice.invoice_number);
@@ -304,16 +304,15 @@ fn draw_text(text: &str, size: f32, x: f32, y: f32, font: FontFace, fill: Color)
     vec![
         Op::StartTextSection,
         Op::SetFillColor { col: fill },
-        Op::SetFontSize {
+        Op::SetFont {
+            font: PdfFontHandle::External(id.clone()),
             size: Pt(size),
-            font: id.clone(),
         },
         Op::SetTextCursor {
             pos: Point::new(Mm(x), Mm(y)),
         },
-        Op::WriteText {
+        Op::ShowText {
             items: vec![TextItem::Text(text.to_string())],
-            font: id,
         },
         Op::EndTextSection,
     ]
@@ -337,13 +336,13 @@ fn draw_text_right(
 
 fn text_width(text: &str, size: f32, font: FontFace) -> f32 {
     with_parsed_font(font, |parsed| {
-        let upem = parsed.font_metrics.units_per_em as f32;
+        let upem = parsed.pdf_font_metrics.units_per_em as f32;
         let units: f32 = text
             .chars()
             .map(|c| {
                 parsed
                     .lookup_glyph_index(c as u32)
-                    .and_then(|gid| parsed.get_glyph_size(gid).map(|(w, _)| w.max(0) as f32))
+                    .and_then(|gid| parsed.get_glyph_width(gid).map(|w| w as f32))
                     .unwrap_or(upem * 0.5)
             })
             .sum();
