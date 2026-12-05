@@ -10,8 +10,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let header = page_header(
         "Settings",
-        "company details and invoice defaults",
-        vec![primary_btn("save settings", Message::SaveSettings).into()],
+        "company details and invoice defaults · changes save automatically",
+        vec![],
     );
 
     let company = panel(
@@ -46,6 +46,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         &s.company_logo_path,
                         |v| Message::SettingsField(SettingsField::CompanyLogoPath, v)
                     )),
+                    soft_btn("browse…", Message::PickLogo),
                     soft_btn("clear", Message::ClearLogo),
                 ]
                 .spacing(8)

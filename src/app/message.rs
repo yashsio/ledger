@@ -12,6 +12,7 @@ pub enum Message {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    PersistZoom,
     ToastTick,
     DismissToast,
     Quit,
@@ -26,7 +27,6 @@ pub enum Message {
     SelectExpense(i64),
     InvoiceSearch(String),
     InvoiceStatusFilter(String),
-    SelectInvoice(i64),
     PaymentSearch(String),
 
     // open / create
@@ -44,6 +44,7 @@ pub enum Message {
     AskDeleteInvoice(i64),
     ExportInvoicePdf(i64),
     OpenPayments(i64),
+    EditPayment(i64),
     AskDeletePayment(i64),
 
     // modal lifecycle
@@ -87,9 +88,6 @@ pub enum Message {
     ExportProfitLossCsv,
     ExportOutstandingCsv,
     ExportClientStatementsCsv,
-
-    // settings
-    SaveSettings,
 
     // data safety
     BackupNow,

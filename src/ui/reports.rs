@@ -15,7 +15,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let header = page_header(
         "Reports",
         "financial performance and outstanding balances",
-        vec![mini_btn("export p&l", Message::ExportProfitLossCsv).into()],
+        vec![
+            mini_btn("export p&l", Message::ExportProfitLossCsv).into(),
+            mini_btn("export outstanding", Message::ExportOutstandingCsv).into(),
+        ],
     );
 
     let presets = row![

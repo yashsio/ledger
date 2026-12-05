@@ -44,6 +44,7 @@ pub struct App {
 
     pub screen: Screen,
     pub zoom: u16,
+    zoom_dirty: bool,
     pub modal: Modal,
     pub toast: Option<Toast>,
     toast_ttl: u8,
@@ -76,7 +77,6 @@ pub struct App {
     pub selected_client: Option<i64>,
     pub selected_item: Option<i64>,
     pub selected_expense: Option<i64>,
-    pub selected_invoice: Option<i64>,
 
     // forms
     pub client_form: ClientForm,
@@ -85,6 +85,7 @@ pub struct App {
     pub editor: InvoiceEditor,
     pub payment_form: PaymentForm,
     pub payment_invoice: Option<i64>,
+    pub editing_payment: Option<i64>,
     pub modal_payments: Vec<Payment>,
 
     // data safety
@@ -118,11 +119,22 @@ impl Default for App {
 impl App {
     pub fn new() -> Self {
         let path = database_path();
-        let encrypted = Database::is_encrypted(&path);
         let mut startup_error = None;
+        let encrypted = match Database::is_encrypted(&path) {
+            Ok(encrypted) => encrypted,
+            Err(error) => {
+                startup_error = Some(format!(
+                    "Ledger could not read the database at {}.\n\n{error}\n\n\
+                     Your data file was not modified. Restore a backup from the data \
+                     folder or fix the file, then restart Ledger.",
+                    path.display()
+                ));
+                false
+            }
+        };
         // While locked we hold an empty in-memory database so the UI never
         // touches the encrypted file without a key.
-        let db = if encrypted {
+        let db = if encrypted || startup_error.is_some() {
             Database::open(Path::new(":memory:")).expect("failed to open temporary database")
         } else {
             match Database::open(&path) {
@@ -147,6 +159,7 @@ impl App {
             startup_error,
             screen: Screen::Dashboard,
             zoom,
+            zoom_dirty: false,
             modal: Modal::None,
             toast: None,
             toast_ttl: 0,
@@ -171,13 +184,13 @@ impl App {
             selected_client: None,
             selected_item: None,
             selected_expense: None,
-            selected_invoice: None,
             client_form: ClientForm::default(),
             item_form: ItemForm::default(),
             expense_form: ExpenseForm::new_default(),
             editor: InvoiceEditor::new("INV-001".to_string(), &Settings::default()),
             payment_form: PaymentForm::default(),
             payment_invoice: None,
+            editing_payment: None,
             modal_payments: Vec::new(),
             backups: Vec::new(),
             audit: Vec::new(),
@@ -251,14 +264,18 @@ impl App {
             None
         });
 
+        let mut subscriptions = vec![keyboard];
         if self.toast.is_some() {
-            Subscription::batch(vec![
-                keyboard,
-                iced::time::every(Duration::from_secs(1)).map(|_| Message::ToastTick),
-            ])
-        } else {
-            keyboard
+            subscriptions
+                .push(iced::time::every(Duration::from_secs(1)).map(|_| Message::ToastTick));
         }
+        // Persist zoom after the user stops pressing the shortcut instead of
+        // reading and rewriting prefs.toml on every key repeat.
+        if self.zoom_dirty {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(350)).map(|_| Message::PersistZoom));
+        }
+        Subscription::batch(subscriptions)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -281,7 +298,7 @@ impl App {
 
         let mut balances: HashMap<i64, Decimal> = HashMap::new();
         for inv in &self.invoices {
-            if inv.status == InvoiceStatus::Void {
+            if inv.status == InvoiceStatus::Void || inv.status == InvoiceStatus::Draft {
                 continue;
             }
             if let Some(cid) = inv.client_id {
@@ -335,9 +352,25 @@ impl App {
     }
 
     fn set_zoom(&mut self, zoom: u16) {
-        self.zoom = zoom.clamp(80, 300);
-        crate::ui::theme::set_zoom(self.zoom);
-        let _ = crate::ui::theme::save_zoom(self.zoom, crate::ui::theme::theme_path());
+        let zoom = zoom.clamp(80, 300);
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        crate::ui::theme::set_zoom(zoom);
+        // Saving is debounced through the subscription so key repeats do not
+        // block the UI thread on disk I/O.
+        self.zoom_dirty = true;
+    }
+
+    fn persist_zoom(&mut self) {
+        if !self.zoom_dirty {
+            return;
+        }
+        self.zoom_dirty = false;
+        if let Err(error) = crate::ui::theme::save_zoom(self.zoom, crate::ui::theme::theme_path()) {
+            self.toast_err(format!("Could not save zoom: {error}"));
+        }
     }
 
     // -- helpers ----------------------------------------------------------
@@ -447,11 +480,6 @@ impl App {
         let id = self.selected_client?;
         self.clients.iter().find(|c| c.id == Some(id))
     }
-
-    pub fn selected_invoice(&self) -> Option<&Invoice> {
-        let id = self.selected_invoice?;
-        self.invoices.iter().find(|i| i.id == Some(id))
-    }
 }
 
 fn zoom_shortcut(
@@ -527,6 +555,7 @@ impl App {
                 }
                 Message::RecoveryInput(value) => self.recovery_input = Zeroizing::new(value),
                 Message::RecoverySubmit => self.try_recovery_unlock(),
+                Message::PersistZoom => self.persist_zoom(),
                 _ => {}
             }
             return Task::none();
@@ -541,7 +570,10 @@ impl App {
             Message::ZoomIn => self.set_zoom(self.zoom.saturating_add(5)),
             Message::ZoomOut => self.set_zoom(self.zoom.saturating_sub(5)),
             Message::ZoomReset => self.set_zoom(115),
-            Message::Quit => return iced::exit(),
+            Message::Quit => {
+                self.persist_zoom();
+                return iced::exit();
+            }
             Message::DismissToast => {
                 self.toast = None;
                 self.toast_ttl = 0;
@@ -554,6 +586,7 @@ impl App {
                     }
                 }
             }
+            Message::PersistZoom => self.persist_zoom(),
 
             // search / selection -------------------------------------------------
             Message::ClientSearch(v) => self.client_search = v,
@@ -565,7 +598,6 @@ impl App {
             Message::SelectExpense(id) => self.selected_expense = Some(id),
             Message::InvoiceSearch(v) => self.invoice_search = v,
             Message::InvoiceStatusFilter(v) => self.invoice_status_filter = v,
-            Message::SelectInvoice(id) => self.selected_invoice = Some(id),
             Message::PaymentSearch(v) => self.payment_search = v,
 
             // clients ------------------------------------------------------------
@@ -586,6 +618,17 @@ impl App {
                     .find(|c| c.id == Some(id))
                     .map(|c| c.name.clone())
                     .unwrap_or_default();
+                let linked = self
+                    .invoices
+                    .iter()
+                    .filter(|invoice| invoice.client_id == Some(id))
+                    .count();
+                if linked > 0 {
+                    self.toast_err(format!(
+                        "Cannot delete \"{name}\": {linked} invoice(s) still use this client. Reassign or delete them first."
+                    ));
+                    return Task::none();
+                }
                 self.modal = Modal::Confirm {
                     title: "Delete client".to_string(),
                     message: format!("Delete \"{}\"? This cannot be undone.", name),
@@ -746,9 +789,22 @@ impl App {
             }
             Message::AskDeleteInvoice(id) => {
                 let number = self.invoice_number_for(id);
+                let payments = self
+                    .payments
+                    .iter()
+                    .filter(|payment| payment.invoice_id == id)
+                    .count();
+                let message = if payments > 0 {
+                    format!(
+                        "Delete invoice {}? This also deletes {} payment(s). This cannot be undone.",
+                        number, payments
+                    )
+                } else {
+                    format!("Delete invoice {}? This cannot be undone.", number)
+                };
                 self.modal = Modal::Confirm {
                     title: "Delete invoice".to_string(),
-                    message: format!("Delete invoice {}? This cannot be undone.", number),
+                    message,
                     target: DeleteTarget::Invoice(id),
                 };
             }
@@ -868,8 +924,29 @@ impl App {
                     .map(|i| i.balance_due())
                     .unwrap_or(Decimal::ZERO);
                 self.payment_invoice = Some(id);
+                self.editing_payment = None;
                 self.payment_form = PaymentForm::new_default(due);
                 self.modal_payments = self.db.get_payments_for_invoice(id).unwrap_or_default();
+                self.modal = Modal::Payments;
+            }
+            Message::EditPayment(id) => {
+                let Some(payment) = self.payments.iter().find(|p| p.id == Some(id)).cloned() else {
+                    self.toast_err("That payment no longer exists");
+                    return Task::none();
+                };
+                self.payment_invoice = Some(payment.invoice_id);
+                self.editing_payment = Some(id);
+                self.payment_form = PaymentForm {
+                    date: payment.date.to_string(),
+                    amount: payment.amount.to_string(),
+                    method: payment.method.clone(),
+                    reference: payment.reference.clone(),
+                    notes: payment.notes.clone(),
+                };
+                self.modal_payments = self
+                    .db
+                    .get_payments_for_invoice(payment.invoice_id)
+                    .unwrap_or_default();
                 self.modal = Modal::Payments;
             }
             Message::PaymentField(field, v) => match field {
@@ -892,7 +969,14 @@ impl App {
                     }
                     let date = parse_date_strict(&self.payment_form.date, "Payment date")?;
                     if let Some(invoice) = self.invoices.iter().find(|i| i.id == Some(invoice_id)) {
-                        let due = invoice.balance_due();
+                        // When editing, the invoice balance already excludes the
+                        // payment being changed, so add it back to the ceiling.
+                        let existing = self
+                            .editing_payment
+                            .and_then(|id| self.payments.iter().find(|p| p.id == Some(id)))
+                            .map(|p| p.amount)
+                            .unwrap_or(Decimal::ZERO);
+                        let due = invoice.balance_due() + existing;
                         if amount > due {
                             return Err(format!(
                                 "Payment exceeds the remaining balance of {}",
@@ -901,7 +985,7 @@ impl App {
                         }
                     }
                     Ok(Payment {
-                        id: None,
+                        id: self.editing_payment,
                         invoice_id,
                         date,
                         amount,
@@ -911,25 +995,38 @@ impl App {
                     })
                 })();
 
+                let editing = self.editing_payment.is_some();
                 match payment {
-                    Ok(payment) => match self.db.insert_payment(&payment) {
-                        Ok(_) => {
-                            self.toast_ok("Payment recorded");
-                            self.refresh_ui();
-                            self.modal_payments = self
-                                .db
-                                .get_payments_for_invoice(invoice_id)
-                                .unwrap_or_default();
-                            let due = self
-                                .invoices
-                                .iter()
-                                .find(|i| i.id == Some(invoice_id))
-                                .map(|i| i.balance_due())
-                                .unwrap_or(Decimal::ZERO);
-                            self.payment_form = PaymentForm::new_default(due);
+                    Ok(payment) => {
+                        let result = if editing {
+                            self.db.update_payment(&payment)
+                        } else {
+                            self.db.insert_payment(&payment).map(|_| ())
+                        };
+                        match result {
+                            Ok(()) => {
+                                self.toast_ok(if editing {
+                                    "Payment updated"
+                                } else {
+                                    "Payment recorded"
+                                });
+                                self.editing_payment = None;
+                                self.refresh_ui();
+                                self.modal_payments = self
+                                    .db
+                                    .get_payments_for_invoice(invoice_id)
+                                    .unwrap_or_default();
+                                let due = self
+                                    .invoices
+                                    .iter()
+                                    .find(|i| i.id == Some(invoice_id))
+                                    .map(|i| i.balance_due())
+                                    .unwrap_or(Decimal::ZERO);
+                                self.payment_form = PaymentForm::new_default(due);
+                            }
+                            Err(e) => self.toast_err(format!("Could not save payment: {}", e)),
                         }
-                        Err(e) => self.toast_err(format!("Could not record payment: {}", e)),
-                    },
+                    }
                     Err(message) => self.toast_err(message),
                 }
             }
@@ -946,6 +1043,7 @@ impl App {
             Message::CloseModal => {
                 self.modal = Modal::None;
                 self.payment_invoice = None;
+                self.editing_payment = None;
             }
             Message::ConfirmDelete => {
                 let target = match &self.modal {
@@ -954,6 +1052,10 @@ impl App {
                         self.modal = Modal::None;
                         return Task::none();
                     }
+                };
+                let deleted_payment = match &target {
+                    DeleteTarget::Payment(id) => Some(*id),
+                    _ => None,
                 };
                 let result = match target {
                     DeleteTarget::Client(id) => self.db.delete_client(id),
@@ -965,6 +1067,10 @@ impl App {
                 match result {
                     Ok(()) => {
                         self.toast_ok("Deleted");
+                        // Stop editing a payment that was just removed.
+                        if deleted_payment.is_some() && deleted_payment == self.editing_payment {
+                            self.editing_payment = None;
+                        }
                         // keep the payments modal open if we deleted a payment from it
                         let keep_payments = self.payment_invoice;
                         self.refresh_ui();
@@ -1128,11 +1234,6 @@ impl App {
                     self.toast_err(format!("Could not save settings: {}", e));
                 }
             }
-            Message::SaveSettings => match self.db.save_settings(&self.settings) {
-                Ok(()) => self.toast_ok("Settings saved"),
-                Err(e) => self.toast_err(format!("Could not save settings: {}", e)),
-            },
-
             // data safety --------------------------------------------------------
             Message::BackupNow => {
                 match backup::create_backup(&self.db.conn, &backup_dir(), "manual") {
@@ -1165,6 +1266,7 @@ impl App {
                 };
                 match self.restore_database(&path) {
                     Ok(()) => {
+                        self.startup_error = None;
                         self.refresh_ui();
                         self.toast_ok("Database restored");
                     }
@@ -1281,7 +1383,7 @@ impl App {
         // Keep a snapshot of the current data so a restore can be undone even
         // if the selected file turns out to be unusable at open time. The old
         // file is also retained during the swap below.
-        let _ = backup::create_backup(&self.db.conn, &backup_dir(), "pre-restore");
+        backup::create_backup(&self.db.conn, &backup_dir(), "pre-restore")?;
 
         // Stage inside the data directory instead of consuming the user's
         // chosen backup file.
@@ -1449,7 +1551,7 @@ impl App {
 
         // Keep a plaintext snapshot of the pre-encryption state, then verify
         // the encrypted copy opens before replacing the live database.
-        let _ = backup::create_backup(&self.db.conn, &backup_dir(), "pre-encrypt");
+        backup::create_backup(&self.db.conn, &backup_dir(), "pre-encrypt")?;
         if let Err(error) = self.db.export_encrypted(&encrypted_path, key.as_str()) {
             let _ = std::fs::remove_file(&encrypted_path);
             return Err(error);
