@@ -3,7 +3,10 @@ use iced::{Center, Element, Fill, Right};
 use rust_decimal::Decimal;
 
 use super::theme;
-use super::widgets::{empty_state, hfill, page_header, panel, table_header, table_row, vspace};
+use super::widgets::{
+    empty_state, hfill, mini_btn, mini_danger_btn, page_header, panel, table_header, table_row,
+    vspace,
+};
 use crate::app::{App, Message};
 use crate::utils::format_currency;
 
@@ -60,6 +63,7 @@ fn table_body<'a>(app: &App, currency: &str) -> Element<'a, Message> {
             th("method", 170.0),
             th("reference", Fill),
             th_right("amount", 140.0),
+            th("", 130.0),
         ]
         .spacing(12),
     );
@@ -111,6 +115,15 @@ fn table_body<'a>(app: &App, currency: &str) -> Element<'a, Message> {
                 )
                 .width(140.0)
                 .align_x(Right),
+                container(
+                    row![
+                        mini_btn("edit", Message::EditPayment(p.id.unwrap_or_default())),
+                        mini_danger_btn("rm", Message::AskDeletePayment(p.id.unwrap_or_default())),
+                    ]
+                    .spacing(6)
+                    .align_y(Center)
+                )
+                .width(130.0),
             ]
             .spacing(12)
             .align_y(Center);

@@ -864,6 +864,7 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
                         .size(theme::sz(13.0))
                         .style(theme::text_success)
                         .width(120),
+                    super::widgets::mini_btn("edit", Message::EditPayment(id)),
                     button(text("✕").size(theme::sz(12.0)).style(theme::text_danger))
                         .on_press(Message::AskDeletePayment(id))
                         .padding([6, 9])
@@ -991,10 +992,14 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
         Space::new().height(20),
         iced::widget::rule::horizontal(1.0),
         Space::new().height(18),
-        text("record a payment")
-            .size(theme::sz(11.0))
-            .font(theme::mono_bold())
-            .style(theme::text_accent),
+        text(if app.editing_payment.is_some() {
+            "edit payment"
+        } else {
+            "record a payment"
+        })
+        .size(theme::sz(11.0))
+        .font(theme::mono_bold())
+        .style(theme::text_accent),
         Space::new().height(12),
         form,
     ]
@@ -1004,7 +1009,14 @@ fn payments_modal(app: &App) -> Element<'_, Message> {
     let footer = row![
         hfill(),
         soft_btn("Close", Message::CloseModal),
-        primary_btn("Record payment", Message::SavePayment),
+        primary_btn(
+            if app.editing_payment.is_some() {
+                "Update payment"
+            } else {
+                "Record payment"
+            },
+            Message::SavePayment,
+        ),
     ]
     .spacing(10);
 

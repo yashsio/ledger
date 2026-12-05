@@ -13,6 +13,7 @@ pub mod settings;
 
 pub use schema::SCHEMA_VERSION;
 
+use chrono::NaiveDate;
 use rusqlite::Connection;
 use rust_decimal::Decimal;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,25 @@ pub(crate) fn decimal_cell(
             Box::new(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("{field} is not a valid number: {value:?}"),
+            )),
+        )
+    })
+}
+
+/// Read and parse an ISO date text column inside a `query_map` closure.
+pub(crate) fn date_cell(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    field: &str,
+) -> rusqlite::Result<NaiveDate> {
+    let value: String = row.get(index)?;
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{field} is not a valid date: {value:?}"),
             )),
         )
     })
@@ -121,13 +141,36 @@ impl Database {
     }
 
     /// True when the file on disk is not a plaintext SQLite database.
-    pub fn is_encrypted(path: &Path) -> bool {
+    ///
+    /// Returns `false` for a missing or empty file (which SQLite will create
+    /// as a new plaintext database), and an error for a non-empty file that is
+    /// too short to contain a SQLite header, so a truncated encrypted database
+    /// is never silently opened as plaintext.
+    pub fn is_encrypted(path: &Path) -> Result<bool> {
         use std::io::Read;
+        let mut file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
         let mut header = [0u8; 16];
-        match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)) {
-            Ok(()) => header != *b"SQLite format 3\0",
-            Err(_) => false,
+        let mut read = 0;
+        while read < header.len() {
+            match file.read(&mut header[read..]) {
+                Ok(0) => break,
+                Ok(count) => read += count,
+                Err(error) => return Err(error.into()),
+            }
         }
+        if read == 0 {
+            return Ok(false);
+        }
+        if read < header.len() {
+            return Err(DbError::Parse(
+                "the database header is truncated; restore a backup".to_string(),
+            ));
+        }
+        Ok(header != *b"SQLite format 3\0")
     }
 
     /// Write an encrypted copy of this database to `target`.
