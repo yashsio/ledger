@@ -115,7 +115,13 @@ pub fn encrypt_existing(dir: &Path, key: &str) -> Result<RekeyReport> {
 pub fn rekey_existing(dir: &Path, old_key: Option<&str>, new_key: &str) -> Result<RekeyReport> {
     let mut report = RekeyReport::default();
     for path in backups(dir)? {
-        let encrypted = Database::is_encrypted(&path);
+        let encrypted = match Database::is_encrypted(&path) {
+            Ok(encrypted) => encrypted,
+            Err(error) => {
+                report.failed.push((path, error.to_string()));
+                continue;
+            }
+        };
         if encrypted && old_key.is_none() {
             continue;
         }
@@ -310,7 +316,7 @@ mod tests {
 
         let db = Database::open_with_key(&encrypted, "correct horse battery staple").unwrap();
         let snapshot = create_backup(&db.conn, &dir.join("backups"), "manual").unwrap();
-        assert!(Database::is_encrypted(&snapshot));
+        assert!(Database::is_encrypted(&snapshot).unwrap());
         validate_database(&snapshot, Some("correct horse battery staple")).unwrap();
 
         let restored = Database::open_with_key(&snapshot, "correct horse battery staple").unwrap();
@@ -325,14 +331,14 @@ mod tests {
         let db = seeded_db();
         let first = create_backup(&db.conn, &dir, "one").unwrap();
         let second = create_backup(&db.conn, &dir, "two").unwrap();
-        assert!(!Database::is_encrypted(&first));
-        assert!(!Database::is_encrypted(&second));
+        assert!(!Database::is_encrypted(&first).unwrap());
+        assert!(!Database::is_encrypted(&second).unwrap());
 
         let report = encrypt_existing(&dir, "correct horse battery staple").unwrap();
         assert_eq!(report.rewritten, 2);
         assert!(report.failed.is_empty());
         for path in [first, second] {
-            assert!(Database::is_encrypted(&path));
+            assert!(Database::is_encrypted(&path).unwrap());
             let restored = Database::open_with_key(&path, "correct horse battery staple").unwrap();
             assert_eq!(restored.get_all_clients().unwrap().len(), 1);
         }

@@ -30,14 +30,30 @@ pub fn page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
 pub fn view(app: &App) -> Element<'_, Message> {
     theme::set_zoom(app.zoom);
 
-    if app.locked {
-        return unlock::view(app);
+    let base: Element<'_, Message> = if app.locked {
+        unlock::view(app)
+    } else if app.startup_error.is_some() {
+        startup_error_view(app)
+    } else {
+        screen_view(app)
+    };
+
+    let mut layers: Vec<Element<'_, Message>> = vec![base];
+    // The lock screen has its own inline errors; modals are only meaningful
+    // once the database is open (including the startup-error recovery flow).
+    if !app.locked {
+        if let Some(overlay) = modal::view(app) {
+            layers.push(overlay);
+        }
+    }
+    if let Some(toast) = toast_overlay(app) {
+        layers.push(toast);
     }
 
-    if app.startup_error.is_some() {
-        return startup_error_view(app);
-    }
+    stack(layers).width(Fill).height(Fill).into()
+}
 
+fn screen_view(app: &App) -> Element<'_, Message> {
     let content: Element<'_, Message> = match app.screen {
         Screen::Dashboard => dashboard::view(app),
         Screen::Invoices => invoices::view(app),
@@ -55,23 +71,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .padding([20, 24]);
     let layout = row![sidebar::view(app), main].width(Fill).height(Fill);
 
-    let base: Element<'_, Message> = container(layout)
+    container(layout)
         .width(Fill)
         .height(Fill)
         .style(theme::page)
-        .into();
-
-    let mut layers: Vec<Element<'_, Message>> = vec![base];
-
-    if let Some(overlay) = modal::view(app) {
-        layers.push(overlay);
-    }
-
-    if let Some(toast) = toast_overlay(app) {
-        layers.push(toast);
-    }
-
-    stack(layers).width(Fill).height(Fill).into()
+        .into()
 }
 
 /// Shown instead of the app when the database could not be opened, so the
@@ -86,10 +90,11 @@ fn startup_error_view(app: &App) -> Element<'_, Message> {
             text(message)
                 .size(theme::sz(14.0))
                 .style(theme::text_primary),
-            iced::widget::button(text("Quit").size(theme::sz(14.0)))
-                .on_press(Message::Quit)
-                .padding([10, 18])
-                .style(theme::danger_button),
+            row![
+                widgets::soft_btn("restore backup…", Message::PickRestore),
+                widgets::danger_btn("Quit", Message::Quit),
+            ]
+            .spacing(10),
         ]
         .spacing(16),
     )
