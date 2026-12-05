@@ -44,6 +44,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let outstanding: Decimal = app
         .filtered_invoices()
         .iter()
+        .filter(|i| i.status != InvoiceStatus::Draft && i.status != InvoiceStatus::Void)
         .map(|i| i.balance_due())
         .sum();
 

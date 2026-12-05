@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
@@ -9,7 +9,6 @@ pub struct ProfitLossReport {
     pub total_income: Decimal,
     pub total_expenses: Decimal,
     pub net_profit: Decimal,
-    pub income_by_item: Vec<(String, Decimal)>,
     pub expenses_by_category: Vec<(String, Decimal)>,
     pub currency: String,
 }
@@ -54,11 +53,13 @@ impl Database {
     pub fn get_profit_loss(&self, start: &str, end: &str) -> Result<ProfitLossReport> {
         // Aggregate in Decimal space: the columns are decimal strings, and
         // routing them through SQLite REAL loses exactness and forces an
-        // arbitrary two-decimal rounding step.
+        // arbitrary two-decimal rounding step. Draft invoices have not been
+        // issued yet and must not count as income.
         let total_income = {
             let mut stmt = self.conn.prepare(
                 "SELECT grand_total FROM invoices
-                 WHERE status != 'Void' AND invoice_date >= ?1 AND invoice_date <= ?2",
+                 WHERE status NOT IN ('Draft', 'Void')
+                   AND invoice_date >= ?1 AND invoice_date <= ?2",
             )?;
             let rows =
                 stmt.query_map(rusqlite::params![start, end], |row| row.get::<_, String>(0))?;
@@ -80,28 +81,6 @@ impl Database {
                 total += money(&row?, "expense amount")?;
             }
             total
-        };
-
-        // Income by item (from invoice lines)
-        let income_by_item = {
-            let mut stmt = self.conn.prepare(
-                "SELECT il.description, il.total
-                 FROM invoice_lines il
-                 JOIN invoices i ON il.invoice_id = i.id
-                 WHERE i.status != 'Void' AND i.invoice_date >= ?1 AND i.invoice_date <= ?2",
-            )?;
-            let rows = stmt.query_map(rusqlite::params![start, end], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            let mut totals: HashMap<String, Decimal> = HashMap::new();
-            for row in rows {
-                let (description, total) = row?;
-                *totals.entry(description).or_insert(Decimal::ZERO) +=
-                    money(&total, "invoice line total")?;
-            }
-            let mut totals: Vec<(String, Decimal)> = totals.into_iter().collect();
-            totals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            totals
         };
 
         // Expenses by category
@@ -127,7 +106,6 @@ impl Database {
             total_income,
             total_expenses,
             net_profit: total_income - total_expenses,
-            income_by_item,
             expenses_by_category,
             currency: String::new(),
         })
@@ -137,7 +115,7 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT id, invoice_number, client_name, grand_total, amount_paid, due_date, status
              FROM invoices
-             WHERE status != 'Void'
+             WHERE status NOT IN ('Draft', 'Void')
              ORDER BY due_date ASC",
         )?;
         let today = chrono::Local::now().date_naive();
@@ -177,8 +155,15 @@ impl Database {
     }
 
     pub fn get_revenue_by_month(&self, months: i64) -> Result<Vec<RevenueByPeriod>> {
+        let months = months.max(1);
         let end = chrono::Local::now().date_naive();
-        let start = end - chrono::Duration::days(months * 30);
+        // Start at the first day of the month `months - 1` months ago so the
+        // chart covers whole calendar months rather than an arbitrary 30-day
+        // span.
+        let first_of_month = end.with_day(1).unwrap_or(end);
+        let start = first_of_month
+            .checked_sub_months(chrono::Months::new((months - 1) as u32))
+            .unwrap_or(first_of_month);
 
         let mut income: HashMap<String, Decimal> = HashMap::new();
         {
@@ -195,9 +180,9 @@ impl Database {
             })?;
             for row in rows {
                 let (month, total, status) = row?;
-                if status != "Void" {
+                if status != "Void" && status != "Draft" {
                     *income.entry(month).or_insert(Decimal::ZERO) +=
-                        money(&total, "invoice line total")?;
+                        money(&total, "invoice grand total")?;
                 }
             }
         }
@@ -241,7 +226,7 @@ impl Database {
             "SELECT c.id, c.name, i.grand_total, i.amount_paid
              FROM clients c
              LEFT JOIN invoices i
-                ON c.id = i.client_id AND i.status != 'Void'
+                ON c.id = i.client_id AND i.status NOT IN ('Draft', 'Void')
              ORDER BY c.name",
         )?;
         let rows = stmt.query_map([], |row| {

@@ -16,16 +16,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut invoiced = Decimal::ZERO;
     let mut collected = Decimal::ZERO;
     let mut outstanding = Decimal::ZERO;
+    let mut issued_count = 0usize;
     for inv in &app.invoices {
         if inv.status == InvoiceStatus::Void {
             continue;
         }
-        invoiced += inv.grand_total;
         collected += inv.amount_paid;
+        if inv.status == InvoiceStatus::Draft {
+            continue;
+        }
+        issued_count += 1;
+        invoiced += inv.grand_total;
         outstanding += inv.balance_due();
     }
     let expenses: Decimal = app.expenses.iter().map(|e| e.amount).sum();
-    let net = collected - expenses;
+    let net = invoiced - expenses;
 
     let header = page_header(
         "Dashboard",
@@ -40,7 +45,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 "total invoiced",
                 format_currency(invoiced, &currency),
                 theme::Badge::Primary,
-                &format!("{} invoices", app.invoices.len()),
+                &format!("{} issued", issued_count),
             ),
             kpi(
                 "collected",
@@ -76,7 +81,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     } else {
                         theme::text_danger
                     }),
-                text("collected minus expenses")
+                text("issued invoices minus expenses")
                     .size(theme::sz(11.0))
                     .style(theme::text_faint),
             ]
