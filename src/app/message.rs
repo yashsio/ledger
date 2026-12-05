@@ -12,7 +12,6 @@ pub enum Message {
     ZoomIn,
     ZoomOut,
     ZoomReset,
-    PersistZoom,
     ToastTick,
     DismissToast,
     Quit,

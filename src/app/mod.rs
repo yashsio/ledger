@@ -44,7 +44,6 @@ pub struct App {
 
     pub screen: Screen,
     pub zoom: u16,
-    zoom_dirty: bool,
     pub modal: Modal,
     pub toast: Option<Toast>,
     toast_ttl: u8,
@@ -152,14 +151,13 @@ impl App {
             }
         };
         let _ = crate::ui::theme::reload_theme_from_disk(crate::ui::theme::theme_path());
-        let zoom = crate::ui::theme::current_theme_config().zoom;
+        let zoom = crate::util::load_zoom();
         let (range_start, range_end) = range_dates(RangePreset::ThisYear);
         let mut app = Self {
             db,
             startup_error,
             screen: Screen::Dashboard,
             zoom,
-            zoom_dirty: false,
             modal: Modal::None,
             toast: None,
             toast_ttl: 0,
@@ -250,30 +248,34 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let keyboard = iced::event::listen_with(|event, _status, _window| {
-            if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key,
-                modified_key,
-                physical_key,
-                modifiers,
-                ..
-            }) = event
-            {
-                return zoom_shortcut(key.as_ref(), modified_key.as_ref(), physical_key, modifiers);
+        let keyboard = iced::event::listen_with(|event, status, _window| {
+            // zoom-ref.rs: only act on key events the app itself did not consume.
+            if status != iced::event::Status::Ignored {
+                return None;
             }
-            None
+            match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                }) => {
+                    if !modifiers.command() {
+                        return None;
+                    }
+                    match key.as_ref() {
+                        iced::keyboard::Key::Character("+")
+                        | iced::keyboard::Key::Character("=") => Some(Message::ZoomIn),
+                        iced::keyboard::Key::Character("-") => Some(Message::ZoomOut),
+                        iced::keyboard::Key::Character("0") => Some(Message::ZoomReset),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
         });
 
         let mut subscriptions = vec![keyboard];
         if self.toast.is_some() {
             subscriptions
                 .push(iced::time::every(Duration::from_secs(1)).map(|_| Message::ToastTick));
-        }
-        // Persist zoom after the user stops pressing the shortcut instead of
-        // reading and rewriting prefs.toml on every key repeat.
-        if self.zoom_dirty {
-            subscriptions
-                .push(iced::time::every(Duration::from_millis(350)).map(|_| Message::PersistZoom));
         }
         Subscription::batch(subscriptions)
     }
@@ -349,28 +351,6 @@ impl App {
             message: msg.into(),
         });
         self.toast_ttl = 4;
-    }
-
-    fn set_zoom(&mut self, zoom: u16) {
-        let zoom = zoom.clamp(80, 300);
-        if zoom == self.zoom {
-            return;
-        }
-        self.zoom = zoom;
-        crate::ui::theme::set_zoom(zoom);
-        // Saving is debounced through the subscription so key repeats do not
-        // block the UI thread on disk I/O.
-        self.zoom_dirty = true;
-    }
-
-    fn persist_zoom(&mut self) {
-        if !self.zoom_dirty {
-            return;
-        }
-        self.zoom_dirty = false;
-        if let Err(error) = crate::ui::theme::save_zoom(self.zoom, crate::ui::theme::theme_path()) {
-            self.toast_err(format!("Could not save zoom: {error}"));
-        }
     }
 
     // -- helpers ----------------------------------------------------------
@@ -482,63 +462,6 @@ impl App {
     }
 }
 
-fn zoom_shortcut(
-    key: iced::keyboard::Key<&str>,
-    modified_key: iced::keyboard::Key<&str>,
-    physical_key: iced::keyboard::key::Physical,
-    modifiers: iced::keyboard::Modifiers,
-) -> Option<Message> {
-    if !modifiers.command() {
-        return None;
-    }
-
-    use iced::keyboard::key::{Code, Physical};
-
-    let physical_in = matches!(
-        physical_key,
-        Physical::Code(Code::Equal | Code::NumpadAdd | Code::NumpadEqual)
-    );
-    let physical_out = matches!(
-        physical_key,
-        Physical::Code(Code::Minus | Code::NumpadSubtract)
-    );
-    let physical_reset = matches!(physical_key, Physical::Code(Code::Digit0 | Code::Numpad0));
-
-    let zoom_in = physical_in
-        || matches!(
-            key,
-            iced::keyboard::Key::Character("+") | iced::keyboard::Key::Character("=")
-        )
-        || matches!(
-            modified_key,
-            iced::keyboard::Key::Character("+") | iced::keyboard::Key::Character("=")
-        );
-
-    let zoom_out = physical_out
-        || matches!(
-            key,
-            iced::keyboard::Key::Character("-") | iced::keyboard::Key::Character("_")
-        )
-        || matches!(
-            modified_key,
-            iced::keyboard::Key::Character("-") | iced::keyboard::Key::Character("_")
-        );
-
-    let reset = physical_reset
-        || matches!(key, iced::keyboard::Key::Character("0"))
-        || matches!(modified_key, iced::keyboard::Key::Character("0"));
-
-    if zoom_in {
-        Some(Message::ZoomIn)
-    } else if zoom_out {
-        Some(Message::ZoomOut)
-    } else if reset {
-        Some(Message::ZoomReset)
-    } else {
-        None
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Update
 // ---------------------------------------------------------------------------
@@ -555,7 +478,6 @@ impl App {
                 }
                 Message::RecoveryInput(value) => self.recovery_input = Zeroizing::new(value),
                 Message::RecoverySubmit => self.try_recovery_unlock(),
-                Message::PersistZoom => self.persist_zoom(),
                 _ => {}
             }
             return Task::none();
@@ -567,13 +489,19 @@ impl App {
                     self.refresh_analytics_ui();
                 }
             }
-            Message::ZoomIn => self.set_zoom(self.zoom.saturating_add(5)),
-            Message::ZoomOut => self.set_zoom(self.zoom.saturating_sub(5)),
-            Message::ZoomReset => self.set_zoom(115),
-            Message::Quit => {
-                self.persist_zoom();
-                return iced::exit();
+            Message::ZoomIn => {
+                self.zoom = (self.zoom + 10).min(300);
+                crate::util::save_zoom(self.zoom);
             }
+            Message::ZoomOut => {
+                self.zoom = self.zoom.saturating_sub(10).max(80);
+                crate::util::save_zoom(self.zoom);
+            }
+            Message::ZoomReset => {
+                self.zoom = 115;
+                crate::util::save_zoom(self.zoom);
+            }
+            Message::Quit => return iced::exit(),
             Message::DismissToast => {
                 self.toast = None;
                 self.toast_ttl = 0;
@@ -586,8 +514,6 @@ impl App {
                     }
                 }
             }
-            Message::PersistZoom => self.persist_zoom(),
-
             // search / selection -------------------------------------------------
             Message::ClientSearch(v) => self.client_search = v,
             Message::SelectClient(id) => self.selected_client = Some(id),

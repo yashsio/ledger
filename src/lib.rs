@@ -8,6 +8,7 @@ pub mod db;
 pub mod models;
 pub mod pdf;
 pub mod ui;
+pub mod util;
 pub mod utils;
 
 /// Boots the graphical application.
