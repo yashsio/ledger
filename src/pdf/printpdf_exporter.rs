@@ -54,10 +54,13 @@ impl PdfExporter for PrintPdfExporter {
 
         let dir = output_path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir)?;
+        crate::utils::restrict_dir(dir);
 
         let mut warnings = Vec::new();
         let mut file = std::fs::File::create(output_path)?;
         doc.save_writer(&mut file, &PdfSaveOptions::default(), &mut warnings);
+        drop(file);
+        crate::utils::restrict_file(output_path);
         Ok(())
     }
 }

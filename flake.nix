@@ -55,10 +55,10 @@
 
         ledger = rustPlatform.buildRustPackage {
           pname = "ledger";
-          version = "0.2.0";
+          version = "0.2.1";
           src = src;
           cargoLock.lockFile = ./Cargo.lock;
-          nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper pkgs.librsvg ];
+          nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper pkgs.librsvg pkgs.perl ];
           buildInputs = guiLibs;
           postInstall = ''
             mkdir -p $out/share/applications \
@@ -70,7 +70,9 @@
             ${pkgs.librsvg}/bin/rsvg-convert -w 256 -h 256 \
               packaging/ledger.svg \
               -o $out/share/icons/hicolor/256x256/apps/ledger.png
-            wrapProgram $out/bin/ledger --prefix LD_LIBRARY_PATH : "${libPath}"
+            wrapProgram $out/bin/ledger \
+              --prefix LD_LIBRARY_PATH : "${libPath}" \
+              --set XKB_CONFIG_ROOT "${pkgs.xkeyboard-config}/share/X11/xkb"
           '';
         };
       in
@@ -84,7 +86,7 @@
 
         checks."windows-cross-check" = rustPlatform.buildRustPackage {
           pname = "ledger-windows-cross-check";
-          version = "0.2.0";
+          version = "0.2.1";
           src = src;
           cargoLock.lockFile = ./Cargo.lock;
           doCheck = false;
@@ -97,6 +99,7 @@
           '';
           nativeBuildInputs = [
             pkgs.pkg-config
+            pkgs.perl
             pkgs.pkgsCross.mingwW64.buildPackages.gcc
             pkgs.pkgsCross.mingwW64.buildPackages.binutils
           ];
@@ -110,6 +113,7 @@
           ] ++ guiLibs;
 
           nativeBuildInputs = [
+            pkgs.perl
             pkgs.pkgsCross.mingwW64.buildPackages.gcc
             pkgs.pkgsCross.mingwW64.buildPackages.binutils
             pkgs.zip

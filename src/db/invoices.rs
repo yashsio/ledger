@@ -51,6 +51,13 @@ impl Database {
                 ],
             )?;
         }
+        super::audit::log_tx(
+            &tx,
+            "invoice",
+            Some(invoice_id),
+            "created",
+            &format!("{} total {}", inv.invoice_number, inv.grand_total),
+        )?;
         tx.commit()?;
         Ok(invoice_id)
     }
@@ -105,17 +112,35 @@ impl Database {
                 ],
             )?;
         }
+        super::audit::log_tx(
+            &tx,
+            "invoice",
+            Some(invoice_id),
+            "updated",
+            &format!("{} total {}", inv.invoice_number, inv.grand_total),
+        )?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn delete_invoice(&self, id: i64) -> Result<()> {
-        let rows = self
-            .conn
-            .execute("DELETE FROM invoices WHERE id = ?1", [id])?;
-        if rows == 0 {
-            return Err(DbError::NotFound);
-        }
+        let tx = self.conn.unchecked_transaction()?;
+        let (number, total): (String, String) = tx
+            .query_row(
+                "SELECT invoice_number, grand_total FROM invoices WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| DbError::NotFound)?;
+        tx.execute("DELETE FROM invoices WHERE id = ?1", [id])?;
+        super::audit::log_tx(
+            &tx,
+            "invoice",
+            Some(id),
+            "deleted",
+            &format!("{} total {}", number, total),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

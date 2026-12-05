@@ -9,6 +9,7 @@ set -eu
 PREFIX="${PREFIX:-$HOME/.local}"
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
+install -Dm755 "$HERE/ledger-bin" "$PREFIX/bin/ledger-bin"
 install -Dm755 "$HERE/ledger" "$PREFIX/bin/ledger"
 install -Dm644 "$HERE/com.ledger.Ledger.desktop" \
   "$PREFIX/share/applications/com.ledger.Ledger.desktop"

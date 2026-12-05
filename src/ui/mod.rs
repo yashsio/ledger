@@ -9,6 +9,7 @@ pub mod reports;
 pub mod settings;
 pub mod sidebar;
 pub mod theme;
+pub mod unlock;
 pub mod widgets;
 
 use iced::widget::{container, row, stack, text};
@@ -26,6 +27,10 @@ pub fn page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    if app.locked {
+        return unlock::view(app);
+    }
+
     let content: Element<'_, Message> = match app.screen {
         Screen::Dashboard => dashboard::view(app),
         Screen::Invoices => invoices::view(app),

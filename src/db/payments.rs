@@ -36,6 +36,14 @@ impl Database {
             [p.invoice_id],
         )?;
 
+        super::audit::log_tx(
+            &tx,
+            "payment",
+            Some(payment_id),
+            "recorded",
+            &format!("invoice {} amount {}", p.invoice_id, p.amount),
+        )?;
+
         tx.commit()?;
         Ok(payment_id)
     }
@@ -63,6 +71,14 @@ impl Database {
         tx.execute(
             "UPDATE invoices SET status = 'Draft' WHERE id = ?1 AND CAST(amount_paid AS REAL) < CAST(grand_total AS REAL) AND status = 'Paid'",
             [invoice_id],
+        )?;
+
+        super::audit::log_tx(
+            &tx,
+            "payment",
+            Some(id),
+            "deleted",
+            &format!("invoice {}", invoice_id),
         )?;
 
         tx.commit()?;

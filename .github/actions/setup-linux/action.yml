@@ -13,6 +13,7 @@ runs:
           pkg-config \
           libxkbcommon-dev \
           libxkbcommon-x11-dev \
+          xkb-data \
           libwayland-dev \
           libx11-dev \
           libxcb1-dev \

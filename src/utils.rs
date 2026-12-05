@@ -1,4 +1,36 @@
+use std::path::Path;
+
 use rust_decimal::Decimal;
+
+/// Restrict a file to the current user (mode 0600 on Unix). No-op elsewhere.
+pub fn restrict_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mut perms = metadata.permissions();
+            perms.set_mode(0o600);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Restrict a directory to the current user (mode 0700 on Unix). No-op elsewhere.
+pub fn restrict_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mut perms = metadata.permissions();
+            perms.set_mode(0o700);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
 
 pub fn format_currency(amount: Decimal, currency: &str) -> String {
     let rounded = amount.round_dp(2);
@@ -52,5 +84,31 @@ mod tests {
             format_currency(Decimal::new(123456, 2), "EUR"),
             "EUR1,234.56"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restricts_file_and_directory_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("ledger-perms-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("private.db");
+        std::fs::write(&file, b"x").unwrap();
+
+        restrict_dir(&dir);
+        restrict_file(&file);
+
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use serde::Serialize;
 
 pub const PAYMENT_METHODS: &[&str] = &[
     "Cash",
@@ -11,7 +12,7 @@ pub const PAYMENT_METHODS: &[&str] = &[
     "Other",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Payment {
     pub id: Option<i64>,
     pub invoice_id: i64,

@@ -1,7 +1,8 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum DiscountType {
     None,
     Percent,
@@ -45,7 +46,7 @@ impl std::fmt::Display for DiscountType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum InvoiceStatus {
     Draft,
     Sent,
@@ -94,7 +95,7 @@ impl std::fmt::Display for InvoiceStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct InvoiceLine {
     pub id: Option<i64>,
     pub item_id: Option<i64>,
@@ -130,7 +131,7 @@ impl InvoiceLine {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Invoice {
     pub id: Option<i64>,
     pub client_id: Option<i64>,
