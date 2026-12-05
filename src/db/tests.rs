@@ -57,6 +57,33 @@ fn test_delete_client() {
 }
 
 #[test]
+fn test_delete_client_with_invoices_is_blocked() {
+    let db = test_db();
+    let mut client = Client::new();
+    client.name = "Linked".to_string();
+    let client_id = db.insert_client(&client).unwrap();
+
+    let mut inv = Invoice::new(
+        "INV-LINK".to_string(),
+        "$".to_string(),
+        Decimal::ZERO,
+        "Tax".to_string(),
+    );
+    inv.client_id = Some(client_id);
+    inv.client_name = client.name.clone();
+    inv.lines.push(InvoiceLine::new(
+        "Service".to_string(),
+        Decimal::ONE,
+        Decimal::from(100),
+    ));
+    inv.compute_totals();
+    db.insert_invoice(&inv).unwrap();
+
+    assert!(db.delete_client(client_id).is_err());
+    assert!(db.get_client(client_id).is_ok());
+}
+
+#[test]
 fn test_get_all_clients() {
     let db = test_db();
     for i in 0..5 {
@@ -465,6 +492,101 @@ fn test_delete_payment_recalculates() {
 }
 
 #[test]
+fn test_update_payment_recalculates_balance_and_status() {
+    let db = test_db();
+    let mut inv = Invoice::new(
+        "INV-EDITPAY".to_string(),
+        "$".to_string(),
+        Decimal::ZERO,
+        "Tax".to_string(),
+    );
+    inv.client_name = "Client".to_string();
+    inv.status = InvoiceStatus::Sent;
+    inv.lines.push(InvoiceLine::new(
+        "Service".to_string(),
+        Decimal::ONE,
+        Decimal::from(100),
+    ));
+    inv.compute_totals();
+    let inv_id = db.insert_invoice(&inv).unwrap();
+
+    let mut payment = Payment::new(inv_id);
+    payment.amount = Decimal::from(40);
+    let pay_id = db.insert_payment(&payment).unwrap();
+
+    // Increasing the payment keeps the invoice open until it is fully paid.
+    let mut edited = db.get_payments_for_invoice(inv_id).unwrap().remove(0);
+    edited.amount = Decimal::from(60);
+    db.update_payment(&edited).unwrap();
+    let fetched = db.get_invoice(inv_id).unwrap();
+    assert_eq!(fetched.amount_paid, Decimal::from(60));
+    assert_eq!(fetched.status, InvoiceStatus::Sent);
+
+    // Paying the remainder marks it Paid.
+    edited.amount = Decimal::from(100);
+    db.update_payment(&edited).unwrap();
+    let fetched = db.get_invoice(inv_id).unwrap();
+    assert_eq!(fetched.amount_paid, Decimal::from(100));
+    assert_eq!(fetched.status, InvoiceStatus::Paid);
+
+    // Overpaying is rejected and leaves the row untouched.
+    edited.amount = Decimal::from(120);
+    assert!(db.update_payment(&edited).is_err());
+    let fetched = db.get_invoice(inv_id).unwrap();
+    assert_eq!(fetched.amount_paid, Decimal::from(100));
+
+    // Reducing it below the total reopens the invoice.
+    edited.amount = Decimal::from(40);
+    db.update_payment(&edited).unwrap();
+    let fetched = db.get_invoice(inv_id).unwrap();
+    assert_eq!(fetched.amount_paid, Decimal::from(40));
+    assert_eq!(fetched.status, InvoiceStatus::Sent);
+    assert_eq!(pay_id, edited.id.unwrap());
+}
+
+#[test]
+fn test_update_payment_checks_other_payments() {
+    let db = test_db();
+    let mut inv = Invoice::new(
+        "INV-MULTIPAY".to_string(),
+        "$".to_string(),
+        Decimal::ZERO,
+        "Tax".to_string(),
+    );
+    inv.client_name = "Client".to_string();
+    inv.status = InvoiceStatus::Sent;
+    inv.lines.push(InvoiceLine::new(
+        "Service".to_string(),
+        Decimal::ONE,
+        Decimal::from(100),
+    ));
+    inv.compute_totals();
+    let inv_id = db.insert_invoice(&inv).unwrap();
+
+    let mut first = Payment::new(inv_id);
+    first.amount = Decimal::from(30);
+    db.insert_payment(&first).unwrap();
+
+    let mut second = Payment::new(inv_id);
+    second.amount = Decimal::from(40);
+    let second_id = db.insert_payment(&second).unwrap();
+
+    let mut edited = db
+        .get_payments_for_invoice(inv_id)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == Some(second_id))
+        .unwrap();
+    // 30 already paid, so this edit would exceed the total.
+    edited.amount = Decimal::from(80);
+    assert!(db.update_payment(&edited).is_err());
+    assert_eq!(
+        db.get_invoice(inv_id).unwrap().amount_paid,
+        Decimal::from(70)
+    );
+}
+
+#[test]
 fn test_delete_payment_restores_previous_status() {
     let db = test_db();
     for (number, status) in [
@@ -530,10 +652,10 @@ fn test_editing_paid_invoice_reopens_when_underpaid() {
 }
 
 #[test]
-fn test_outstanding_includes_paid_invoice_with_balance() {
+fn test_insert_rejects_unpaid_paid_invoice() {
     let db = test_db();
     let mut inv = Invoice::new(
-        "INV-PARTIAL".to_string(),
+        "INV-UNPAID".to_string(),
         "$".to_string(),
         Decimal::ZERO,
         "Tax".to_string(),
@@ -545,11 +667,69 @@ fn test_outstanding_includes_paid_invoice_with_balance() {
         Decimal::from(100),
     ));
     inv.compute_totals();
-    // A manually marked paid invoice that still owes money must stay
-    // visible in the outstanding report.
     inv.status = InvoiceStatus::Paid;
     inv.amount_paid = Decimal::from(40);
-    db.insert_invoice(&inv).unwrap();
+
+    assert!(db.insert_invoice(&inv).is_err());
+}
+
+#[test]
+fn test_update_rejects_total_below_recorded_payments() {
+    let db = test_db();
+    let mut inv = Invoice::new(
+        "INV-OVERPAY".to_string(),
+        "$".to_string(),
+        Decimal::ZERO,
+        "Tax".to_string(),
+    );
+    inv.client_name = "Client".to_string();
+    inv.status = InvoiceStatus::Sent;
+    inv.lines.push(InvoiceLine::new(
+        "Service".to_string(),
+        Decimal::ONE,
+        Decimal::from(100),
+    ));
+    inv.compute_totals();
+    let inv_id = db.insert_invoice(&inv).unwrap();
+
+    let mut payment = Payment::new(inv_id);
+    payment.amount = Decimal::from(60);
+    db.insert_payment(&payment).unwrap();
+
+    let mut edited = db.get_invoice(inv_id).unwrap();
+    edited.lines[0].qty = Decimal::ONE;
+    edited.lines[0].rate = Decimal::from(50);
+    edited.lines[0].total = Decimal::from(50);
+    edited.compute_totals();
+    assert!(db.update_invoice(&edited).is_err());
+
+    let fetched = db.get_invoice(inv_id).unwrap();
+    assert_eq!(fetched.grand_total, Decimal::from(100));
+    assert_eq!(fetched.amount_paid, Decimal::from(60));
+}
+
+#[test]
+fn test_outstanding_includes_partially_paid_invoice() {
+    let db = test_db();
+    let mut inv = Invoice::new(
+        "INV-PARTIAL".to_string(),
+        "$".to_string(),
+        Decimal::ZERO,
+        "Tax".to_string(),
+    );
+    inv.client_name = "Client".to_string();
+    inv.status = InvoiceStatus::Sent;
+    inv.lines.push(InvoiceLine::new(
+        "Service".to_string(),
+        Decimal::ONE,
+        Decimal::from(100),
+    ));
+    inv.compute_totals();
+    let inv_id = db.insert_invoice(&inv).unwrap();
+
+    let mut payment = Payment::new(inv_id);
+    payment.amount = Decimal::from(40);
+    db.insert_payment(&payment).unwrap();
 
     let outstanding = db.get_outstanding_invoices().unwrap();
     assert_eq!(outstanding.len(), 1);
@@ -659,6 +839,7 @@ fn test_profit_loss_report() {
     );
     inv.client_name = "Client".to_string();
     inv.invoice_date = chrono::Local::now().date_naive();
+    inv.status = InvoiceStatus::Sent;
     inv.lines.push(InvoiceLine::new(
         "Service".to_string(),
         Decimal::ONE,
@@ -666,6 +847,23 @@ fn test_profit_loss_report() {
     ));
     inv.compute_totals();
     db.insert_invoice(&inv).unwrap();
+
+    // A draft is not issued yet and must not count as income.
+    let mut draft = Invoice::new(
+        "INV-DRAFT".to_string(),
+        "$".to_string(),
+        Decimal::ZERO,
+        "Tax".to_string(),
+    );
+    draft.client_name = "Client".to_string();
+    draft.invoice_date = chrono::Local::now().date_naive();
+    draft.lines.push(InvoiceLine::new(
+        "Unsent".to_string(),
+        Decimal::ONE,
+        Decimal::from(999),
+    ));
+    draft.compute_totals();
+    db.insert_invoice(&draft).unwrap();
 
     let mut expense = Expense::new();
     expense.description = "Rent".to_string();
@@ -694,6 +892,7 @@ fn test_outstanding_invoices() {
         "Tax".to_string(),
     );
     inv.client_name = "Client".to_string();
+    inv.status = InvoiceStatus::Sent;
     inv.lines.push(InvoiceLine::new(
         "Service".to_string(),
         Decimal::ONE,
@@ -701,6 +900,22 @@ fn test_outstanding_invoices() {
     ));
     inv.compute_totals();
     let inv_id = db.insert_invoice(&inv).unwrap();
+
+    // Drafts are not owed yet, so they must not appear as outstanding.
+    let mut draft = Invoice::new(
+        "INV-DRAFT".to_string(),
+        "$".to_string(),
+        Decimal::ZERO,
+        "Tax".to_string(),
+    );
+    draft.client_name = "Client".to_string();
+    draft.lines.push(InvoiceLine::new(
+        "Unsent".to_string(),
+        Decimal::ONE,
+        Decimal::from(50),
+    ));
+    draft.compute_totals();
+    db.insert_invoice(&draft).unwrap();
 
     let mut payment = Payment::new(inv_id);
     payment.amount = Decimal::from(30);
@@ -728,6 +943,7 @@ fn test_client_outstanding_balance() {
     );
     inv.client_id = Some(client_id);
     inv.client_name = "Client".to_string();
+    inv.status = InvoiceStatus::Sent;
     inv.lines.push(InvoiceLine::new(
         "Service".to_string(),
         Decimal::ONE,
@@ -800,8 +1016,11 @@ fn test_encrypted_database_round_trips() {
             .unwrap();
     }
 
-    assert!(Database::is_encrypted(&encrypted_path));
-    assert!(!Database::is_encrypted(&plain_path));
+    assert!(Database::is_encrypted(&encrypted_path).unwrap());
+    assert!(!Database::is_encrypted(&plain_path).unwrap());
+    assert!(!Database::is_encrypted(&dir.join("missing.db")).unwrap());
+    std::fs::write(dir.join("truncated.db"), b"short").unwrap();
+    assert!(Database::is_encrypted(&dir.join("truncated.db")).is_err());
     assert!(Database::open(&encrypted_path).is_err());
     assert!(Database::open_with_key(&encrypted_path, "wrong").is_err());
 
