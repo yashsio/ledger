@@ -11,7 +11,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let company = if app.settings.company_name.trim().is_empty() {
-        "accounting · local first".to_string()
+        "local first · accounting · invoice".to_string()
     } else {
         app.settings.company_name.clone()
     };
@@ -47,7 +47,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Space::new().height(Fill),
             zoom,
             Space::new().height(Length::Fixed(12.0)),
-            text("local · sqlite")
+            text("Tip: You can customise the theme with prefs.toml, checkout path in settings")
                 .size(theme::sz(10.0))
                 .style(theme::text_sidebar_muted),
         ]

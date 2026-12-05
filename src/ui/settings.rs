@@ -123,13 +123,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
             ),
             field(
                 "default tax name",
-                tf("tax", "Tax", &s.default_tax_name, |v| {
+                tf("", "Tax", &s.default_tax_name, |v| {
                     Message::SettingsField(SettingsField::TaxName, v)
                 }),
             ),
             field(
-                "default tax rate %",
-                tf("0", "0", &s.default_tax_rate.to_string(), |v| {
+                "default tax %",
+                tf("", "0", &s.default_tax_rate.to_string(), |v| {
                     Message::SettingsField(SettingsField::TaxRate, v)
                 }),
             ),
@@ -341,16 +341,19 @@ fn tf<'a>(
     value: &str,
     on_input: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    field(
-        label,
-        text_input(placeholder, value)
-            .on_input(on_input)
-            .padding([10, 12])
-            .size(theme::sz(13.0))
-            .width(Fill)
-            .style(theme::text_input)
-            .into(),
-    )
+    let input: Element<'a, Message> = text_input(placeholder, value)
+        .on_input(on_input)
+        .padding([10, 12])
+        .size(theme::sz(13.0))
+        .width(Fill)
+        .style(theme::text_input)
+        .into();
+
+    if label.is_empty() {
+        input
+    } else {
+        field(label, input)
+    }
 }
 
 fn ti<'a>(
